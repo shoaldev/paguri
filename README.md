@@ -7,7 +7,7 @@ Terraform, sops or kustomize can use its named profile. It works like Leapp, is 
 [GPUI Kit](https://github.com/longbridge/gpui-kit), and belongs to the same family as
 [Coris](https://github.com/corisdev/coris).
 
-**Status:** specified, not built yet. The order of work is in
+**Status:** sessions and the AWS files are built (002); there is no program to run yet. The order of work is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#milestones).
 
 The name comes from *Pagurus*, the hermit crab, which borrows a shell and moves to another.
@@ -21,6 +21,14 @@ Not in it: Azure, GCP, IAM Role Federated (SAML), LocalStack, SSM sessions, plug
 workspaces, importing from Leapp, and the AWS China and GovCloud partitions.
 
 ## Working on it
+
+Rust comes from [rust-toolchain.toml](rust-toolchain.toml) through [rustup](https://rustup.rs). Nothing else is
+needed so far.
+
+```sh
+cargo build --workspace
+cargo test --workspace
+```
 
 - [CLAUDE.md](CLAUDE.md): how coding agents work here
 - [CONTRIBUTING.md](CONTRIBUTING.md): commits and branches; run `git config core.hooksPath .githooks` once
