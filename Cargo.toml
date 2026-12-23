@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+paguri_core = { path = "crates/paguri_core" }
+
+# What the app keeps: workspace.json.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+# Keys in memory: not printed by `Debug`, wiped when dropped.
+secrecy = "0.10"
+# Hashes of the lines written to the AWS files, only inside `paguri_core::aws_files`.
+sha2 = "0.10"
+# Atomic replace, only inside `paguri_core::file`.
+tempfile = "3"
+# Only in `paguri_service` (and `paguri_aws`, 003).
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+# Development
+proptest = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"

@@ -1,0 +1,676 @@
+//! The user stories of 002, with a source of keys that the test answers and a clock it can move.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use paguri_core::aws_files::Paths;
+use paguri_core::keys::Keys;
+use paguri_core::profile::ProfileName;
+use paguri_core::session::{Session, SessionId, SessionKind, State};
+use paguri_service::{
+    Command, Commands, Config, Error, Event, Service, Snapshot, SourceError, prepare,
+};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
+
+const HOUR: Duration = Duration::from_secs(3600);
+const MINUTE: Duration = Duration::from_secs(60);
+
+type Reply = oneshot::Sender<Result<Keys, SourceError>>;
+
+struct App {
+    folder: tempfile::TempDir,
+    paths: Paths,
+    commands: Commands,
+    events: mpsc::UnboundedReceiver<Event>,
+    requests: mpsc::UnboundedReceiver<(Session, Reply)>,
+    /// How far the clock is ahead of Tokio's: a computer that slept.
+    slept: Arc<Mutex<Duration>>,
+    start: (SystemTime, Instant),
+    runner: tokio::task::JoinHandle<()>,
+}
+
+fn name(name: &str) -> ProfileName {
+    ProfileName::new(name).unwrap()
+}
+
+fn network() -> SourceError {
+    SourceError::Network("There is no network".into())
+}
+
+fn refused() -> SourceError {
+    SourceError::Refused("AWS refused".into())
+}
+
+impl App {
+    fn new() -> Self {
+        Self::with("", "")
+    }
+
+    fn with(credentials: &str, config: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let paths = Paths::new(None, None, folder.path());
+        fs::create_dir(folder.path().join(".aws")).unwrap();
+        fs::write(&paths.credentials, credentials).unwrap();
+        fs::write(&paths.config, config).unwrap();
+        Self::open(folder)
+    }
+
+    fn open(folder: tempfile::TempDir) -> Self {
+        let paths = Paths::new(None, None, folder.path());
+        let slept = Arc::new(Mutex::new(Duration::ZERO));
+        let start = (SystemTime::now(), Instant::now());
+        let (asked, requests) = mpsc::unbounded_channel();
+        let ahead = slept.clone();
+        let config = Config {
+            folder: folder.path().join("paguri"),
+            paths: paths.clone(),
+            source: Arc::new(move |session| {
+                let (reply, answer) = oneshot::channel();
+                asked.send((session, reply)).unwrap();
+                Box::pin(async move { answer.await.unwrap_or(Err(network())) })
+            }),
+            now: Arc::new(move || start.0 + start.1.elapsed() + *ahead.lock().unwrap()),
+        };
+        let (commands, runner) = prepare(config).unwrap();
+        let events = commands.listen();
+        Self {
+            folder,
+            paths,
+            commands,
+            events,
+            requests,
+            slept,
+            start,
+            runner: tokio::spawn(runner.run()),
+        }
+    }
+
+    fn now(&self) -> SystemTime {
+        self.start.0 + self.start.1.elapsed() + *self.slept.lock().unwrap()
+    }
+
+    fn sleep(&self, time: Duration) {
+        *self.slept.lock().unwrap() += time;
+    }
+
+    fn keys(&self, n: u32, life: Duration) -> Keys {
+        let value = |name: &str| format!("{name}{n}").into();
+        let ends_at = self.now() + life;
+        Keys::new(value("ASIA"), value("s"), value("t"), ends_at).unwrap()
+    }
+
+    fn credentials(&self) -> String {
+        fs::read_to_string(&self.paths.credentials).unwrap_or_default()
+    }
+
+    fn send(&self, command: Command) {
+        self.commands.send(command);
+    }
+
+    fn start(&self, session: SessionId) {
+        self.send(Command::Start {
+            session,
+            agreement: None,
+        });
+    }
+
+    async fn event(&mut self) -> Event {
+        let event = tokio::time::timeout(24 * HOUR, self.events.recv()).await;
+        event.expect("an event").expect("a service")
+    }
+
+    /// Skips what comes before.
+    async fn snapshot(&mut self, wanted: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        loop {
+            match self.event().await {
+                Event::Changed(snapshot) if wanted(&snapshot) => return snapshot,
+                _ => {}
+            }
+        }
+    }
+
+    async fn state(&mut self, session: SessionId, state: State) {
+        let is = |s: &Snapshot| {
+            s.sessions
+                .iter()
+                .any(|(s, now)| s.id() == session && *now == state)
+        };
+        self.snapshot(is).await;
+    }
+
+    async fn failure(&mut self) -> Error {
+        loop {
+            if let Event::Failed { error, .. } = self.event().await {
+                return error;
+            }
+        }
+    }
+
+    async fn request(&mut self) -> (Session, Reply) {
+        let request = tokio::time::timeout(24 * HOUR, self.requests.recv()).await;
+        request.expect("a request").expect("a service")
+    }
+
+    /// Lets the service handle everything that was sent, without time passing for the clock.
+    async fn settle(&mut self) -> Snapshot {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        let mut events = self.commands.listen();
+        match events.recv().await {
+            Some(Event::Changed(snapshot)) => snapshot,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn add(&mut self, alias: &str, profile: &str) -> SessionId {
+        if profile != "default" {
+            self.send(Command::AddProfile(name(profile)));
+        }
+        self.send(Command::AddSession {
+            alias: alias.into(),
+            kind: SessionKind::SingleSignOn,
+            profile: name(profile),
+            region: "eu-west-1".into(),
+        });
+        let sessions = self.settle().await.sessions;
+        sessions.last().unwrap().0.id()
+    }
+
+    async fn activate(&mut self, session: SessionId, n: u32) {
+        self.start(session);
+        let (_, reply) = self.request().await;
+        reply.send(Ok(self.keys(n, HOUR))).unwrap();
+        self.state(session, State::Active).await;
+    }
+}
+
+// Story 1
+
+#[tokio::test(start_paused = true)]
+async fn keys_go_in_and_come_out() {
+    let mut app = App::with("# mine\n[q]\na = b", "[default]\nregion = x\n");
+    let session = app.add("Example Corp", "p").await;
+    app.start(session);
+    app.state(session, State::Pending).await;
+    assert!(!app.credentials().contains("[p]"));
+    let (asked, reply) = app.request().await;
+    assert_eq!(asked.id(), session);
+    reply.send(Ok(app.keys(1, HOUR))).unwrap();
+    app.state(session, State::Active).await;
+    assert!(
+        app.credentials()
+            .contains("[p]\naws_access_key_id = ASIA1\n")
+    );
+    app.send(Command::Stop(session));
+    app.state(session, State::Inactive).await;
+    assert_eq!(app.credentials(), "# mine\n[q]\na = b");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_start_is_not_tried_again() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.start(session);
+    app.request().await.1.send(Err(network())).unwrap();
+    assert!(matches!(app.failure().await, Error::Network(_)));
+    app.state(session, State::Inactive).await;
+    tokio::time::sleep(HOUR).await;
+    assert!(app.requests.try_recv().is_err());
+    assert_eq!(app.credentials(), "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn renews_ten_minutes_before_the_end() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    let before = app.now();
+    let (_, reply) = app.request().await;
+    let waited = app.now().duration_since(before).unwrap();
+    assert!((50 * MINUTE..51 * MINUTE).contains(&waited), "{waited:?}");
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    app.settle().await;
+    assert!(app.credentials().contains("ASIA2"));
+    // And again.
+    app.request().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn renews_within_ten_seconds_after_the_computer_slept() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.sleep(8 * HOUR);
+    let woke = Instant::now();
+    let (_, reply) = app.request().await;
+    assert!(woke.elapsed() <= Duration::from_secs(10));
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    app.settle().await;
+    assert!(app.credentials().contains("ASIA2"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn tries_again_with_growing_pauses_until_the_keys_end() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    let mut asked = Vec::new();
+    loop {
+        tokio::select! {
+            Some((_, reply)) = app.requests.recv() => {
+                asked.push(Instant::now());
+                reply.send(Err(network())).unwrap();
+            }
+            event = app.events.recv() => match event.unwrap() {
+                Event::Failed { error: Error::KeysEnded, .. } => break,
+                Event::Failed { error, .. } => assert_eq!(asked.len(), 1, "{error}"),
+                _ => {}
+            },
+        }
+    }
+    let pauses: Vec<_> = asked.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(pauses.len() >= 5, "{pauses:?}");
+    assert!(pauses.is_sorted(), "{pauses:?}");
+    assert!(app.settle().await.sessions[0].1 == State::Inactive);
+    assert_eq!(app.credentials(), "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_network_may_come_back() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.request().await.1.send(Err(network())).unwrap();
+    let (_, reply) = app.request().await;
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    let snapshot = app.settle().await;
+    assert_eq!(snapshot.sessions[0].1, State::Active);
+    assert!(app.credentials().contains("ASIA2"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_stops_the_session() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.request().await.1.send(Err(refused())).unwrap();
+    assert!(matches!(app.failure().await, Error::Refused(_)));
+    app.state(session, State::Inactive).await;
+    assert_eq!(app.credentials(), "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_never_answers_does_not_keep_old_keys() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    let _unanswered = app.request().await;
+    assert_eq!(app.failure().await, Error::KeysEnded);
+    assert_eq!(app.credentials(), "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn stops_when_somebody_replaced_the_keys() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    let theirs = "[p]\naws_access_key_id = AKIA\naws_secret_access_key = x\n";
+    fs::write(&app.paths.credentials, theirs).unwrap();
+    let (_, reply) = app.request().await;
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    assert_eq!(app.failure().await, Error::EntryChanged(name("p")));
+    app.state(session, State::Inactive).await;
+    assert_eq!(app.credentials(), theirs);
+}
+
+// Story 2
+
+async fn question(app: &mut App) -> paguri_core::aws_files::Question {
+    loop {
+        if let Event::AskToReplace { question, .. } = app.event().await {
+            return question;
+        }
+    }
+}
+
+const FOREIGN: &str = "[p]\naws_access_key_id = AKIA\naws_secret_access_key = mine\n[q]\n";
+
+#[tokio::test(start_paused = true)]
+async fn asks_before_it_replaces_and_does_nothing_without_an_answer() {
+    let mut app = App::with(FOREIGN, "");
+    let session = app.add("a", "p").await;
+    app.start(session);
+    question(&mut app).await;
+    assert_eq!(app.settle().await.sessions[0].1, State::Inactive);
+    assert!(app.requests.try_recv().is_err());
+    assert_eq!(app.credentials(), FOREIGN);
+    let files = fs::read_dir(app.folder.path().join(".aws")).unwrap();
+    assert_eq!(files.count(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn replaces_after_a_yes_and_keeps_a_copy() {
+    let mut app = App::with(FOREIGN, "[profile p]\nregion = x\nsso_account_id = 1\n");
+    let session = app.add("a", "p").await;
+    app.start(session);
+    let question = question(&mut app).await;
+    assert_eq!(question.files.len(), 2);
+    app.send(Command::Start {
+        session,
+        agreement: Some(question.agreement),
+    });
+    let (_, reply) = app.request().await;
+    reply.send(Ok(app.keys(1, HOUR))).unwrap();
+    app.state(session, State::Active).await;
+    assert!(!app.credentials().contains("AKIA"));
+    let copy = fs::read_to_string(&question.files[0].copy).unwrap();
+    assert_eq!(copy, FOREIGN);
+    let config = fs::read_to_string(&app.paths.config).unwrap();
+    assert_eq!(config, "[profile p]\nregion = x\n");
+}
+
+#[tokio::test(start_paused = true)]
+async fn asks_when_an_entry_appears_while_the_keys_are_on_their_way() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.start(session);
+    let (_, reply) = app.request().await;
+    fs::write(&app.paths.credentials, FOREIGN).unwrap();
+    reply.send(Ok(app.keys(1, HOUR))).unwrap();
+    question(&mut app).await;
+    app.state(session, State::Inactive).await;
+    assert_eq!(app.credentials(), FOREIGN);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_region_in_the_config_file_is_no_question() {
+    let config = "[profile p]\nregion = x\n";
+    let mut app = App::with("", config);
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    assert_eq!(fs::read_to_string(&app.paths.config).unwrap(), config);
+}
+
+// Story 3
+
+async fn two(app: &mut App) -> (SessionId, SessionId) {
+    let first = app.add("ReadOnly", "p").await;
+    app.send(Command::AddSession {
+        alias: "Administrator".into(),
+        kind: SessionKind::SingleSignOn,
+        profile: name("p"),
+        region: "eu-west-1".into(),
+    });
+    let second = app.settle().await.sessions[1].0.id();
+    (first, second)
+}
+
+fn states(snapshot: &Snapshot) -> Vec<State> {
+    snapshot.sessions.iter().map(|(_, state)| *state).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_second_session_takes_the_profile_once_it_has_keys() {
+    let mut app = App::new();
+    let (first, second) = two(&mut app).await;
+    app.activate(first, 1).await;
+    app.start(second);
+    let (_, reply) = app.request().await;
+    let snapshot = app.settle().await;
+    assert_eq!(states(&snapshot), [State::Active, State::Pending]);
+    assert!(app.credentials().contains("ASIA1"));
+
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    let event = loop {
+        match app.event().await {
+            Event::Changed(_) => {}
+            event => break event,
+        }
+    };
+    let expected = Event::StoppedByAnother {
+        stopped: first,
+        by: second,
+        profile: name("p"),
+    };
+    assert_eq!(event, expected);
+    let snapshot = app.settle().await;
+    assert_eq!(states(&snapshot), [State::Inactive, State::Active]);
+    assert_eq!(app.credentials().matches("[p]").count(), 1);
+    assert!(app.credentials().contains("ASIA2"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_stays_when_the_second_fails() {
+    let mut app = App::new();
+    let (first, second) = two(&mut app).await;
+    app.activate(first, 1).await;
+    let before = app.credentials();
+    app.start(second);
+    app.request().await.1.send(Err(refused())).unwrap();
+    let snapshot = app.settle().await;
+    assert_eq!(states(&snapshot), [State::Active, State::Inactive]);
+    assert_eq!(app.credentials(), before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn of_two_starts_the_later_wins() {
+    let mut app = App::new();
+    let (first, second) = two(&mut app).await;
+    app.start(first);
+    app.start(second);
+    let (_, late) = app.request().await;
+    let (asked, reply) = app.request().await;
+    assert_eq!(asked.id(), second);
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    app.state(second, State::Active).await;
+    late.send(Ok(app.keys(1, HOUR))).unwrap();
+    let snapshot = app.settle().await;
+    assert_eq!(states(&snapshot), [State::Inactive, State::Active]);
+    assert!(app.credentials().contains("ASIA2"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopped_start_does_not_come_back() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.start(session);
+    let (_, reply) = app.request().await;
+    app.send(Command::Stop(session));
+    app.settle().await;
+    reply.send(Ok(app.keys(1, HOUR))).unwrap();
+    assert_eq!(states(&app.settle().await), [State::Inactive]);
+    assert_eq!(app.credentials(), "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_region_or_profile_restarts() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.send(Command::AddProfile(name("q")));
+    app.activate(session, 1).await;
+
+    let mut changed = app.settle().await.sessions[0].0.clone();
+    changed.region = "us-west-2".into();
+    app.send(Command::ChangeSession(changed.clone()));
+    let (asked, reply) = app.request().await;
+    assert_eq!(asked.region, "us-west-2");
+    assert_eq!(app.credentials(), "");
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    app.settle().await;
+    assert!(app.credentials().contains("region = us-west-2"));
+
+    changed.profile = name("q");
+    app.send(Command::ChangeSession(changed.clone()));
+    let (_, reply) = app.request().await;
+    reply.send(Ok(app.keys(3, HOUR))).unwrap();
+    app.settle().await;
+    assert!(app.credentials().starts_with("[q]\n"));
+    assert!(!app.credentials().contains("[p]"));
+
+    changed.alias = "b".into();
+    app.send(Command::ChangeSession(changed));
+    assert_eq!(states(&app.settle().await), [State::Active]);
+    assert!(app.requests.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renamed_profile_takes_its_session_along() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.send(Command::RenameProfile {
+        from: name("p"),
+        to: name("q"),
+    });
+    let (asked, reply) = app.request().await;
+    assert_eq!(asked.profile, name("q"));
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    app.settle().await;
+    assert!(app.credentials().starts_with("[q]\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_of_a_deleted_profile_takes_default_over() {
+    let mut app = App::new();
+    let in_default = app.add("a", "default").await;
+    let moved = app.add("b", "p").await;
+    app.activate(in_default, 1).await;
+    app.activate(moved, 2).await;
+    app.send(Command::DeleteProfile(name("p")));
+    let (asked, reply) = app.request().await;
+    assert!(asked.profile.is_default());
+    reply.send(Ok(app.keys(3, HOUR))).unwrap();
+    let snapshot = app.settle().await;
+    assert_eq!(states(&snapshot), [State::Inactive, State::Active]);
+    assert!(
+        app.credentials()
+            .starts_with("[default]\naws_access_key_id = ASIA3")
+    );
+    assert!(!app.credentials().contains("[p]"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_that_fails_stops_nothing() {
+    let mut app = App::new();
+    let session = app.add("a", "default").await;
+    app.activate(session, 1).await;
+    app.send(Command::DeleteProfile(ProfileName::default()));
+    assert!(matches!(app.failure().await, Error::Core(_)));
+    assert_eq!(states(&app.settle().await), [State::Active]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deleted_session_stops_first() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.send(Command::DeleteSession(session));
+    assert!(app.settle().await.sessions.is_empty());
+    assert_eq!(app.credentials(), "");
+}
+
+// Story 4
+
+#[tokio::test(start_paused = true)]
+async fn the_start_after_a_kill_cleans_up() {
+    let mut app = App::with("[q]\na = b", "");
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.runner.abort();
+    let _ = (&mut app.runner).await;
+    assert!(app.credentials().contains("ASIA1"));
+
+    let mut again = App::open(app.folder);
+    assert_eq!(states(&again.settle().await), [State::Inactive]);
+    assert_eq!(again.credentials(), "[q]\na = b");
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_cannot_be_cleaned_up_is_reported() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.runner.abort();
+    let _ = (&mut app.runner).await;
+    fs::write(&app.paths.credentials, "stray\n").unwrap();
+
+    let mut again = App::open(app.folder);
+    let error = again.failure().await;
+    assert!(matches!(
+        error,
+        Error::Core(paguri_core::Error::NotUnderstood { .. })
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_newer_workspace_starts_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let workspace: PathBuf = folder.path().join("workspace.json");
+    fs::write(&workspace, r#"{"version": 99}"#).unwrap();
+    let config = Config {
+        folder: folder.path().into(),
+        paths: Paths::new(None, None, folder.path()),
+        source: Arc::new(|_| Box::pin(async { Err(network()) })),
+        now: Arc::new(SystemTime::now),
+    };
+    let error = prepare(config).err().unwrap();
+    assert!(matches!(
+        error,
+        Error::Core(paguri_core::Error::NewerWorkspace { .. })
+    ));
+}
+
+/// On its own thread and with the real clock, as the app runs it.
+#[test]
+fn shutting_down_stops_every_session() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = Paths::new(None, None, folder.path());
+    let service = Service::start(Config {
+        folder: folder.path().join("paguri"),
+        paths: paths.clone(),
+        source: Arc::new(|session| {
+            Box::pin(async move {
+                let value = || session.profile.as_str().to_owned().into();
+                let ends_at = SystemTime::now() + HOUR;
+                Ok(Keys::new(value(), value(), value(), ends_at).unwrap())
+            })
+        }),
+        now: Arc::new(SystemTime::now),
+    })
+    .unwrap();
+    let mut events = service.commands().listen();
+    for profile in ["p", "q"] {
+        service.commands().send(Command::AddProfile(name(profile)));
+        service.commands().send(Command::AddSession {
+            alias: profile.into(),
+            kind: SessionKind::IamUser,
+            profile: name(profile),
+            region: "eu-west-1".into(),
+        });
+    }
+    let mut started = false;
+    while let Some(event) = events.blocking_recv() {
+        let Event::Changed(snapshot) = event else {
+            panic!("{event:?}");
+        };
+        if snapshot.sessions.len() == 2 && !started {
+            started = true;
+            for (session, _) in &snapshot.sessions {
+                service.commands().send(Command::Start {
+                    session: session.id(),
+                    agreement: None,
+                });
+            }
+        }
+        if states(&snapshot) == [State::Active, State::Active] {
+            break;
+        }
+    }
+    assert!(paths.credentials.exists());
+    service.shut_down();
+    assert!(!paths.credentials.exists());
+}
