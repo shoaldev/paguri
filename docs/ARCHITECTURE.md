@@ -37,14 +37,16 @@ has its own executor: `paguri_service` runs Tokio on its own thread, and channel
 
 ## Dependencies
 
-Chosen on 2026-12-23. Cargo resolves the set together, and on Linux it brings in no GTK. **None of it
-has been compiled or run yet**; that is milestone 001. Each is added by the milestone that first uses it.
+Chosen on 2026-12-23. Cargo resolves the set together, and on Linux it brings in no GTK. The UI, tray,
+keychain and Tokio have run on macOS and Linux, **not yet on Windows**; the rest has not been
+compiled. See the [results of 001](../specs/001-platform-spikes/spike/results.md). Each is added by the
+milestone that first uses it.
 
 | Area | Crate | Notes |
 |---|---|---|
 | UI | `gpui-kit` 0.13 | The same as Coris. Pins and re-exports GPUI and gpui-component. 1.1 exists; moving to it is decided together with Coris |
-| Tray | `tray-icon` 0.29, no default features, `ksni` | The default on Linux needs GTK and libappindicator |
-| Keychain | `keyring` 4.2 | macOS Keychain, Windows Credential Manager, Secret Service |
+| Tray | `tray-icon` 0.29, no default features, `ksni` | The default on Linux needs GTK and libappindicator. It does not tell when nothing shows the icon: on Linux ask D-Bus, with the `zbus` 5 of `ksni` |
+| Keychain | `keyring` 4.2 | macOS Keychain, Windows Credential Manager, Secret Service. Use `set_secret`: `set_password` takes twice the room on Windows |
 | AWS | `aws-sdk-ssooidc` 1.128, `aws-sdk-sso` 1.126, `aws-sdk-sts` 1.134 | Need Rust 1.94.1 |
 | Async | `tokio` 1 | Only in `paguri_aws` and `paguri_service` |
 | Local socket | `interprocess` 2.4 | Unix socket; named pipe on Windows |
