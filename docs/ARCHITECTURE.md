@@ -50,7 +50,8 @@ milestone that first uses it.
 | AWS | `aws-sdk-ssooidc` 1.128, `aws-sdk-sso` 1.126, `aws-sdk-sts` 1.134 | Need Rust 1.94.1 |
 | Async | `tokio` 1 | Only in `paguri_aws` and `paguri_service` |
 | Local socket | `interprocess` 2.4 | Unix socket; named pipe on Windows |
-| Files | `atomic-write-file` 0.3, `fs4` 1.1 | Atomic replace; file lock |
+| Files | `tempfile` 3 | Atomic replace, readable only by the user from the start. The lock is the standard library's |
+| Own entries | `sha2` 0.10 | Hashes of the lines written to the AWS files |
 | Secrets in memory | `secrecy` 0.10 | Not printed by `Debug` |
 | Desktop | `notify-rust` 4.19, `open` 5.4 | Notifications; opening the browser |
 
