@@ -15,7 +15,8 @@
 ### Session 2026-12-23
 
 - Q: When two sessions have the same profile, does the app ask? → A: no. Starting one stops the other, as in Leapp. The old one is stopped only after the new one has its keys, so a failure does not lose both.
-- Q: What is a “foreign” entry? → A: an entry with the name of a profile that Paguri did not write, or that it wrote and someone has changed since.
+- Q: What is a “foreign” entry? → A: in the credentials file, an entry with the name of a profile that Paguri did not write, or that it wrote and someone has changed since. In the config file, only an entry with a role or a Single Sign-On setting: tools then pass over the credentials file (research R1).
+- Q: What happens to such an entry in the config file when the person agrees? → A: after the copy, only the role and Single Sign-On lines go; region, output and the rest stay. Decided by the user.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -48,7 +49,8 @@ A person who already has a profile with the same name is asked first and keeps a
 1. **Given** a foreign entry with the name of the profile, **When** the session starts, **Then** the app asks before writing anything
 2. **Given** the question, **When** the person agrees, **Then** a copy of the file is kept beside it, then the entry is replaced
 3. **Given** the question, **When** the person refuses, **Then** the session stays off and the files are not touched
-4. **Given** a foreign entry in the other AWS file, **When** the session starts, **Then** the app asks too, because tools may read that one first
+4. **Given** an entry in the config file with the name of the profile and a role or Single Sign-On setting, **When** the session starts, **Then** the app asks too, because tools read that one first
+5. **Given** an entry in the config file with only other settings, such as a region, **When** the session starts, **Then** the app does not ask and the config file is not touched
 
 ---
 
@@ -103,9 +105,9 @@ After the app is killed, its next start cleans up.
 - **FR-006**: A profile name MUST be unique and use only letters, digits and `. _ - / @ + :`.
 - **FR-007**: With `credential-file-method`, starting MUST write key, secret, token and region under the profile name in the credentials file; stopping MUST remove that entry.
 - **FR-008**: Everything in the AWS files that Paguri did not write MUST stay the same byte for byte.
-- **FR-009**: Before replacing a foreign entry, in either AWS file, the app MUST ask, and on agreement keep a copy of the file ending in `.before-paguri`. An earlier copy is never overwritten.
+- **FR-009**: Before replacing a foreign entry, in either AWS file, the app MUST ask, and on agreement keep a copy of the file ending in `.before-paguri`. An earlier copy is never overwritten. In the config file only the role and Single Sign-On lines are taken out.
 - **FR-010**: A file MUST be replaced atomically, under a lock, readable only by the user. A file that cannot be parsed MUST NOT be written.
-- **FR-011**: Keys MUST be renewed 10 minutes before they end, measured by the clock of the system, and checked at once when the computer wakes up. Network failures are retried with growing pauses until the keys end; a refusal stops the session.
+- **FR-011**: Keys MUST be renewed 10 minutes before they end, measured by the clock of the system, and checked within 10 seconds after the computer wakes up. Network failures are retried with growing pauses until the keys end; a refusal stops the session.
 - **FR-012**: Sessions, profiles and options MUST be kept between starts in a file without secrets that has a version number. A newer file is reported and left alone.
 - **FR-013**: Logs and errors MUST NOT contain a key or a token.
 - **FR-014**: The three quality gates MUST run on macOS, Windows and Linux for every change.
