@@ -1,14 +1,20 @@
 name: CI
 
-# The Rust jobs (fmt, clippy, test on macOS, Windows and Linux) are added with the
-# first crate, by specs/002-aws-files.
+# Runs on pull requests and on pushes to main. Only main writes the Rust cache: pull requests can
+# read the default branch's cache but not each other's.
 on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "specs/**", ".specify/**", ".claude/**", "*.md"]
   pull_request:
   workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   commits:
@@ -20,3 +26,21 @@ jobs:
         with:
           fetch-depth: 0
       - run: scripts/check-commits.sh "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # rustup reads rust-toolchain.toml and installs the pinned toolchain.
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
