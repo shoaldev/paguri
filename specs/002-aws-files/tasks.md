@@ -79,7 +79,7 @@ What every story needs. Nothing here knows about the AWS files.
 - [X] T025 SC-004: made-up keys go through every kind of error, every event, `Debug` and `workspace.json`, and do not come out (`crates/paguri_service/tests/secrets.rs`, FR-013)
 - [X] T026 By hand: `quickstart.md` against the real AWS CLI, with made-up keys in a temporary folder; write down the version and the result (`specs/002-aws-files/quickstart.md`)
 - [X] T027 Update what turned out different (`docs/ARCHITECTURE.md`, `specs/002-aws-files/`); say in the README how to build and test (`README.md`)
-- [ ] T028 The three gates here, then in CI on the three systems once the branch is pushed (`.github/workflows/ci.yml`, FR-014)
+- [X] T028 The three gates here, then in CI on the three systems once the branch is pushed (`.github/workflows/ci.yml`, FR-014)
 
 ## Dependencies
 
