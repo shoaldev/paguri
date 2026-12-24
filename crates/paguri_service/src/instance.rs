@@ -42,7 +42,9 @@ pub fn claim(folder: &Path) -> Result<Claim, Error> {
         kind: error.kind(),
     };
     fs::create_dir_all(folder).map_err(failed)?;
-    let lock = File::options().create(true).append(true).open(&path);
+    // Windows locks no file that is open only for appending.
+    let mut options = File::options();
+    let lock = options.create(true).read(true).append(true).open(&path);
     let lock = lock.map_err(failed)?;
     runtime().map_err(failed)?.block_on(async {
         let until = Instant::now() + PATIENCE;
