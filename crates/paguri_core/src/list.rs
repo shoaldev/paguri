@@ -1,6 +1,6 @@
 //! Which sessions a list shows, and in what order (004, data-model.md, Rows).
 
-use crate::session::{Session, SessionKind, State, role_name};
+use crate::session::{Session, SessionId, SessionKind, State, role_name};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
@@ -108,6 +108,19 @@ pub fn rows(
     // Stable: the order from above stays within the two groups.
     rows.sort_by_key(|&row| sessions[row].1 != State::Active);
     rows
+}
+
+/// The two groups in the menu of the tray, as places in `sessions`: the active ones and those that
+/// `stopped` for want of a login; then the other pinned ones (008, data-model.md).
+pub fn menu(sessions: &[(Session, State)], stopped: &[SessionId]) -> [Vec<usize>; 2] {
+    let all = 0..sessions.len();
+    let is_active = |row: &usize| sessions[*row].1 == State::Active;
+    let is_stopped = |row: &usize| stopped.contains(&sessions[*row].0.id());
+    let mut first: Vec<_> = all.clone().filter(is_active).collect();
+    first.extend(all.clone().filter(|row| !is_active(row) && is_stopped(row)));
+    let pinned = all.filter(|row| sessions[*row].0.pinned && !first.contains(row));
+    let second = pinned.collect();
+    [first, second]
 }
 
 #[cfg(test)]
@@ -219,6 +232,24 @@ mod tests {
         assert_eq!(rows(&sessions, Section::All, "", None), [2, 0, 1, 3]);
         assert_eq!(sorted(&sessions, Column::Session, false), [2, 3, 0, 1]);
         assert_eq!(sorted(&sessions, Column::Session, true)[0], 2);
+    }
+
+    #[test]
+    fn the_menu_has_each_session_once() {
+        let mut sessions = sessions();
+        sessions[0].0.pinned = true;
+        let none: [usize; 0] = [];
+        assert_eq!(menu(&sessions, &[]), [vec![], vec![0, 2]]);
+        // The third is pinned and starts.
+        sessions[2].1 = State::Pending;
+        sessions[3].1 = State::Active;
+        assert_eq!(menu(&sessions, &[]), [vec![3], vec![0, 2]]);
+        let stopped = [SessionId(1), SessionId(2)];
+        assert_eq!(menu(&sessions, &stopped), [vec![3, 0, 1], vec![2]]);
+        sessions[2].1 = State::Active;
+        sessions[0].1 = State::Active;
+        let [first, second] = menu(&sessions, &stopped);
+        assert_eq!((first, &second[..]), (vec![0, 2, 3, 1], &none[..]));
     }
 
     #[test]

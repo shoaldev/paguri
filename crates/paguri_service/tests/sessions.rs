@@ -17,6 +17,7 @@ use tokio::time::Instant;
 
 const HOUR: Duration = Duration::from_secs(3600);
 const MINUTE: Duration = Duration::from_secs(60);
+const SECOND: Duration = Duration::from_secs(1);
 
 type Reply = oneshot::Sender<Result<Keys, Error>>;
 
@@ -38,6 +39,10 @@ fn name(name: &str) -> ProfileName {
 
 fn network() -> Error {
     paguri_aws::Error::NoNetwork.into()
+}
+
+fn busy() -> Error {
+    paguri_aws::Error::SlowedDown.into()
 }
 
 fn refused() -> Error {
@@ -266,7 +271,7 @@ async fn tries_again_with_growing_pauses_until_the_keys_end() {
         tokio::select! {
             Some((_, reply)) = app.requests.recv() => {
                 asked.push(Instant::now());
-                reply.send(Err(network())).unwrap();
+                reply.send(Err(busy())).unwrap();
             }
             event = app.events.recv() => match event.unwrap() {
                 Event::Failed { error: Error::KeysEnded, .. } => break,
@@ -293,6 +298,203 @@ async fn the_network_may_come_back() {
     let snapshot = app.settle().await;
     assert_eq!(snapshot.sessions[0].1, State::Active);
     assert!(app.credentials().contains("ASIA2"));
+}
+
+/// Of story 3 of 008: what is not a snapshot, while every try gets this answer.
+async fn answer_all(app: &mut App, time: Duration, answer: impl Fn() -> Error) -> Vec<Event> {
+    let end = Instant::now() + time;
+    let mut heard = Vec::new();
+    loop {
+        tokio::select! {
+            Some((_, reply)) = app.requests.recv() => {
+                let _ = reply.send(Err(answer()));
+            }
+            event = app.events.recv() => match event.unwrap() {
+                Event::Changed(_) => {}
+                other => heard.push(other),
+            },
+            () = tokio::time::sleep_until(end) => return heard,
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_sleep_the_network_may_need_a_moment() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.sleep(8 * HOUR);
+    let woke = Instant::now();
+    assert_eq!(answer_all(&mut app, 20 * SECOND, network).await, []);
+    let (_, reply) = app.request().await;
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    let snapshot = app.settle().await;
+    assert_eq!(snapshot.sessions[0].1, State::Active);
+    assert!(app.credentials().contains("ASIA2"));
+    assert!(woke.elapsed() < MINUTE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_sleep_another_failure_has_a_minute() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.sleep(8 * HOUR);
+    let heard = answer_all(&mut app, 50 * SECOND, busy).await;
+    assert!(matches!(&heard[..], [Event::Failed { error, .. }] if *error == busy()));
+    let heard = answer_all(&mut app, MINUTE, busy).await;
+    assert!(matches!(
+        &heard[..],
+        [Event::Failed {
+            error: Error::KeysEnded,
+            ..
+        }]
+    ));
+    assert_eq!(app.credentials(), "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn waking_forgets_a_try_from_before() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    let (_, hangs) = app.request().await;
+    app.sleep(8 * HOUR);
+    let woke = Instant::now();
+    app.send(Command::Woke);
+    let (_, reply) = app.request().await;
+    assert_eq!(woke.elapsed(), Duration::ZERO, "at once");
+    hangs.send(Err(refused())).unwrap();
+    app.settle().await;
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    let snapshot = app.settle().await;
+    assert_eq!(snapshot.sessions[0].1, State::Active);
+    assert!(app.credentials().contains("ASIA2"));
+    // The clock and the system both tell; that is one time.
+    app.send(Command::Woke);
+    tokio::time::sleep(MINUTE).await;
+    app.settle().await;
+    assert!(app.requests.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clock_that_was_set_back_renews_at_once() {
+    let mut app = App::new();
+    app.sleep(5 * HOUR);
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    tokio::time::sleep(MINUTE).await;
+    *app.slept.lock().unwrap() -= 30 * SECOND;
+    tokio::time::sleep(MINUTE).await;
+    assert!(app.requests.try_recv().is_err(), "a small correction");
+    *app.slept.lock().unwrap() -= 2 * HOUR;
+    let set = Instant::now();
+    let (_, reply) = app.request().await;
+    assert!(set.elapsed() <= 10 * SECOND);
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    app.settle().await;
+    assert!(app.credentials().contains("ASIA2"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outage_is_said_once() {
+    let mut app = App::new();
+    let mut ends = Vec::new();
+    for n in 0..5 {
+        let session = app.add(&format!("s{n}"), &format!("p{n}")).await;
+        app.activate(session, n).await;
+        ends.push(app.now() + HOUR);
+        tokio::time::sleep(SECOND).await;
+    }
+    tokio::time::sleep(50 * MINUTE).await;
+    assert_eq!(answer_all(&mut app, 30 * SECOND, network).await, []);
+    let heard = answer_all(&mut app, 5 * MINUTE, network).await;
+    let [Event::NoNetwork { ends_at }] = heard[..] else {
+        panic!("{heard:?}")
+    };
+    let late = ends[0].duration_since(ends_at).unwrap_or_default();
+    assert!(ends_at <= ends[0] && late < SECOND);
+    // Also a sleep says nothing new.
+    app.sleep(HOUR);
+    assert_eq!(answer_all(&mut app, 5 * MINUTE, network).await, []);
+    for _ in 0..5 {
+        let (_, reply) = app.request().await;
+        reply.send(Ok(app.keys(9, HOUR))).unwrap();
+    }
+    assert_eq!(
+        answer_all(&mut app, MINUTE, network).await,
+        [Event::NetworkBack]
+    );
+
+    let heard = answer_all(&mut app, 55 * MINUTE, network).await;
+    assert!(matches!(heard[..], [Event::NoNetwork { .. }]), "{heard:?}");
+    for (session, _) in app.settle().await.sessions {
+        app.send(Command::Stop(session.id()));
+    }
+    assert_eq!(
+        answer_all(&mut app, MINUTE, network).await,
+        [Event::NetworkBack]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_outage_is_not_said() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    tokio::time::sleep(50 * MINUTE).await;
+    assert_eq!(answer_all(&mut app, 20 * SECOND, network).await, []);
+    app.request().await.1.send(Ok(app.keys(2, HOUR))).unwrap();
+    assert_eq!(answer_all(&mut app, 5 * MINUTE, network).await, []);
+    // A start is no renewal.
+    let other = app.add("b", "q").await;
+    app.start(other);
+    assert!(matches!(
+        &answer_all(&mut app, 5 * MINUTE, network).await[..],
+        [Event::Failed { error, .. }] if *error == network()
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_network_a_session_outlives_its_keys() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    let heard = answer_all(&mut app, 9 * HOUR, network).await;
+    assert!(matches!(heard[..], [Event::NoNetwork { .. }]), "{heard:?}");
+    assert!(app.credentials().contains("ASIA1"));
+    let back = Instant::now();
+    let (_, reply) = app.request().await;
+    assert!(back.elapsed() <= 30 * SECOND);
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    app.settle().await;
+    assert!(app.credentials().contains("ASIA2"));
+
+    // Another reason ends it.
+    let heard = answer_all(&mut app, 2 * HOUR, network).await;
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    let heard = answer_all(&mut app, MINUTE, busy).await;
+    let ended = |e: &Event| matches!(e, Event::Failed { error, .. } if *error == Error::KeysEnded);
+    assert!(heard.iter().any(ended), "{heard:?}");
+    assert_eq!(app.credentials(), "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_and_quit_work_without_a_network() {
+    let mut app = App::new();
+    let (a, b) = (app.add("a", "p").await, app.add("b", "q").await);
+    app.activate(a, 1).await;
+    app.activate(b, 2).await;
+    answer_all(&mut app, 2 * HOUR, network).await;
+    app.send(Command::Stop(a));
+    app.settle().await;
+    let credentials = app.credentials();
+    assert!(!credentials.contains("ASIA1") && credentials.contains("ASIA2"));
+    app.send(Command::ShutDown);
+    app.runner.await.unwrap();
+    assert!(
+        !app.paths.credentials.exists() || fs::read(&app.paths.credentials).unwrap().is_empty()
+    );
 }
 
 #[tokio::test(start_paused = true)]

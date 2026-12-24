@@ -5,8 +5,10 @@ pub mod browser;
 mod codes;
 mod forms;
 pub mod iam;
+pub mod instance;
 mod integrations;
 pub mod keychain;
+mod outage;
 pub mod saml;
 mod sessions;
 pub mod sso;
@@ -153,6 +155,10 @@ pub enum Command {
         agreement: Option<Agreement>,
     },
     Stop(SessionId),
+    /// The computer woke up: asks at once for the keys that are due, whatever failed before.
+    Woke,
+    /// From a second copy of Paguri: sends `Event::Show`.
+    Show,
     /// Sends `Event::Changed` at once, then every event.
     Listen(mpsc::UnboundedSender<Event>),
     ShutDown,
@@ -161,6 +167,8 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Changed(Snapshot),
+    /// The person started Paguri again: the window is wanted.
+    Show,
     AskToReplace {
         session: SessionId,
         profile: ProfileName,
@@ -177,6 +185,13 @@ pub enum Event {
         ends_at: SystemTime,
         active: usize,
     },
+    /// AWS could not be reached for a minute, and sessions are active. Once until `NetworkBack`.
+    NoNetwork {
+        /// Of the first keys.
+        ends_at: SystemTime,
+    },
+    /// After `NoNetwork`: AWS answered, or no session is active any more.
+    NetworkBack,
     /// Never without a session that stopped.
     LoginEnded {
         integration: IntegrationId,
@@ -289,6 +304,12 @@ pub struct Snapshot {
     pub login: Option<Waiting>,
     pub code: Option<AskedCode>,
     pub sessions: Vec<(Session, State)>,
+    /// Those that stopped for want of a login or a code, until they are active again or the person
+    /// logs out.
+    pub stopped: Vec<SessionId>,
+    /// Only the person can bring back what stopped, or keep what is active: a login or a code is
+    /// needed now. Not said of a login that will end.
+    pub needs_login: bool,
     pub profiles: Vec<ProfileName>,
     pub default_region: String,
 }
@@ -316,6 +337,8 @@ pub enum Error {
     OtherRoles(Vec<LoginRole>),
     #[error("An MFA code is needed")]
     CodeNeeded,
+    #[error("Paguri runs already and does not answer. End it, then start it again")]
+    AlreadyRuns,
     #[error("Edit the session and fill in the access keys")]
     NoAccessKeys,
     #[error("The session it starts from is not allowed any more")]
@@ -375,6 +398,7 @@ impl Error {
             | Self::KeysEnded
             | Self::NoBrowser
             | Self::LoginWindowOpen
+            | Self::AlreadyRuns
             | Self::Core(Core::NewerWorkspace { .. }) => Kind::Unexpected,
         }
     }
@@ -427,7 +451,16 @@ impl Service {
             path: "tokio".into(),
             kind: e.kind(),
         })?;
-        let thread = std::thread::spawn(move || runtime.block_on(runner.run()));
+        let to_end = commands.0.downgrade();
+        let thread = std::thread::spawn(move || {
+            #[cfg(unix)]
+            runtime.spawn(end_with_the_system(to_end));
+            #[cfg(not(unix))]
+            drop(to_end);
+            runtime.block_on(runner.run());
+            // A keychain that asks the person, or AWS, may not hold up the end.
+            runtime.shutdown_background();
+        });
         Ok(Self { commands, thread })
     }
 
@@ -439,6 +472,28 @@ impl Service {
     pub fn shut_down(self) {
         self.commands.send(Command::ShutDown);
         let _ = self.thread.join();
+    }
+}
+
+/// Linux says nothing else when the person logs out or shuts down (008, research R7).
+#[cfg(unix)]
+async fn end_with_the_system(commands: mpsc::WeakUnboundedSender<Command>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let kinds = [
+        SignalKind::terminate(),
+        SignalKind::interrupt(),
+        SignalKind::hangup(),
+    ];
+    let [Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup)] = kinds.map(signal) else {
+        return;
+    };
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+        _ = hangup.recv() => {}
+    }
+    if let Some(commands) = commands.upgrade() {
+        let _ = commands.send(Command::ShutDown);
     }
 }
 

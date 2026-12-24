@@ -1,7 +1,8 @@
-//! The window of Paguri. It draws what `paguri_service` says and sends it commands.
+//! The window and the tray of Paguri. They draw what `paguri_service` says and send it commands.
 
 mod action_bar;
 mod assets;
+mod background;
 mod change;
 mod choose_role;
 mod fields;
@@ -18,57 +19,89 @@ mod table;
 mod tests;
 mod theme;
 mod title_bar;
+mod tray;
 mod widgets;
 mod window;
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    App, AppContext as _, Bounds, DisplayId, Menu, MenuItem, QuitMode, TaskExt as _,
-    TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    App, Bounds, DisplayId, Entity, Global, Menu, MenuItem, QuitMode, Task, TitlebarOptions,
+    WindowBounds, WindowOptions, point, px, size,
 };
 use paguri_core::layout::{Layout, Mode, Place};
-use paguri_service::{Error, Service};
+use paguri_service::{Command, Error, Service};
 
-use crate::window::{MainWindow, Quit};
+use crate::background::{Background, HasTray};
+use crate::tray::Tray;
+use crate::window::Quit;
 
-/// Shows the window, or why there is no service, and returns when the app ends. The sessions are
-/// stopped by then. `window.json` is in `folder`.
+/// For the callbacks of the system that know nothing else.
+struct Running(Entity<Background>);
+
+impl Global for Running {}
+
+/// Shows the window and the tray, or why there is no service, and returns when the app ends. The
+/// sessions are stopped by then. `window.json` is in `folder`.
 pub fn run(service: Result<Service, Error>, folder: PathBuf) {
-    gpui_kit::application()
+    // With a service Paguri runs on without a window.
+    let quits = if service.is_ok() {
+        QuitMode::Explicit
+    } else {
+        QuitMode::LastWindowClosed
+    };
+    let application = gpui_kit::application()
         .with_assets(assets::Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            theme::install(cx);
-            window::bind_keys(cx);
-            // Windows and Linux show it as the sender of notifications.
-            cx.set_app_identity("dev.coris.paguri", "Paguri");
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.set_menus(vec![
-                Menu::new("Paguri").items([MenuItem::action("Quit Paguri", Quit)]),
-            ]);
+        .with_quit_mode(quits);
+    // macOS: a click on the Dock, or Paguri was started again.
+    application.on_reopen(|cx| {
+        if let Some(Running(background)) = cx.try_global() {
+            let background = background.clone();
+            background.update(cx, |b, cx| b.open(cx));
+        }
+    });
+    application.run(move |cx| {
+        gpui_kit::init(cx);
+        theme::install(cx);
+        window::bind_keys(cx);
+        // Windows and Linux show it as the sender of notifications.
+        cx.set_app_identity("dev.coris.paguri", "Paguri");
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.set_menus(vec![
+            Menu::new("Paguri").items([MenuItem::action("Quit Paguri", Quit)]),
+        ]);
 
-            let commands = service.as_ref().map(|s| s.commands().clone());
-            let commands = commands.map_err(Clone::clone);
-            let mut service = service.ok();
-            // In the callback, not in the future: that one gets 200 ms (research R5).
-            cx.on_app_quit(move |_| {
-                if let Some(service) = service.take() {
-                    service.shut_down();
-                }
-                async {}
-            })
-            .detach();
+        let commands = service.as_ref().map(|s| s.commands().clone());
+        let commands = commands.map_err(Clone::clone);
+        if let Ok(commands) = commands.clone() {
+            cx.on_system_wake(move |_| commands.send(Command::Woke))
+                .detach();
+        }
+        let mut service = service.ok();
+        let tray = service.as_ref().and_then(|_| Tray::new(cx));
+        // In the callback, not in the future: that one gets 200 ms (research R5).
+        cx.on_app_quit(move |_| {
+            if let Some(service) = service.take() {
+                service.shut_down();
+            }
+            async {}
+        })
+        .detach();
 
-            let options = options(&Layout::load(&folder), cx);
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| MainWindow::new(commands, folder, window, cx))
-            })
-            .detach_and_log_err(cx);
-            cx.activate(true);
-        });
+        let has_tray: HasTray = if tray.is_some() {
+            Rc::new(tray::is_shown)
+        } else {
+            Rc::new(|_| Task::ready(false))
+        };
+        let background = Background::new(commands, folder, has_tray, cx);
+        if let Some(tray) = tray {
+            tray.follow(&background, cx);
+        }
+        background.update(cx, |b, cx| b.open(cx));
+        cx.set_global(Running(background));
+    });
 }
 
 fn options(layout: &Layout, cx: &App) -> WindowOptions {

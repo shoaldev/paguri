@@ -42,6 +42,10 @@ impl Codes {
         }
     }
 
+    pub(crate) fn is_needed(&self, user: SessionId) -> bool {
+        self.needed.contains(&user)
+    }
+
     /// A check that goes on ends.
     pub(crate) fn forget(&mut self, user: SessionId) {
         if self.users.front() == Some(&user) {

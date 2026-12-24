@@ -582,6 +582,7 @@ impl Runner {
         known.extending = false;
         for session in &stopped {
             self.stop(*session);
+            self.stopped.insert(*session);
         }
         if !stopped.is_empty() {
             self.send(Event::LoginEnded {

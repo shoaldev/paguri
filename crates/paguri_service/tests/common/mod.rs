@@ -10,16 +10,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use paguri_aws::stand_in::{Answer, Request};
 use paguri_aws::{Client, LoginResponse};
-use paguri_core::session::LoginRole;
-use paguri_service::Error;
+use paguri_core::aws_files::Paths;
+use paguri_core::keys::Keys;
+use paguri_core::profile::ProfileName;
+use paguri_core::session::{LoginRole, SessionKind, State};
+use paguri_core::workspace::Store;
 use paguri_service::browser::{Browser, Closed, Work};
 use paguri_service::iam::Iam;
 use paguri_service::keychain::Keychain;
 use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
+use paguri_service::{Command, Config, Error, Event, Service};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::json;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 pub const ACCOUNT: &str = "111122223333";
@@ -259,6 +263,8 @@ pub struct Page {
     /// None: only AWS can read them.
     pub roles: Option<Vec<LoginRole>>,
     pub browser: bool,
+    /// Whether AWS can be reached.
+    pub online: bool,
     /// The name of the error with which AWS refuses.
     pub refuses: Option<&'static str>,
     pub deletes: bool,
@@ -283,6 +289,7 @@ impl Company {
             logged_in: false,
             roles: Some(vec![role("Developer"), role("ReadOnly")]),
             browser: true,
+            online: true,
             refuses: None,
             deletes: true,
             windows: 0,
@@ -314,8 +321,14 @@ impl Company {
             let (page, clock) = (page.clone(), clock.clone());
             Client::stand_in(region, move |request| {
                 let mut page = page.lock().unwrap();
-                page.asked.push(request);
+                // Without a login it only asks whether AWS is there.
+                let login = request.body.contains("SAMLAssertion=");
+                if login {
+                    page.asked.push(request);
+                }
                 let answer = match page.refuses {
+                    _ if !page.online => Answer::NoConnection,
+                    _ if !login => Answer::Error(400, "ValidationError", String::new()),
                     Some("") => Answer::NoConnection,
                     Some(code) => Answer::Error(
                         400,
@@ -573,5 +586,78 @@ impl Browser for Company {
             page.logged_in = false;
             Ok(())
         })
+    }
+}
+
+/// Of the person, in the credentials file that `with_active_session` uses.
+pub const ORIGINAL: &str = "# mine\n[q]\na = b";
+
+/// A service on its own thread and by the clock of the system, with one session that is active.
+/// Its files are in `folder`.
+pub fn with_active_session(folder: &Path) -> (Service, mpsc::UnboundedReceiver<Event>) {
+    let paths = Paths::new(None, None, folder);
+    std::fs::create_dir(folder.join(".aws")).unwrap();
+    std::fs::write(&paths.credentials, ORIGINAL).unwrap();
+    let mut store = Store::open(folder.join("paguri")).unwrap();
+    let mut session = None;
+    let added = store.change(|w| {
+        let profile = ProfileName::new("p")?;
+        w.add_profile(profile.clone())?;
+        let kind = SessionKind::IamUser { mfa_device: None };
+        session = Some(w.add_session("Example".into(), kind, profile, "eu-west-1".into())?);
+        // So that the service has something to read from the keychain.
+        let start_url = "https://example.awsapps.com/start";
+        w.add_integration("Example Corp".into(), start_url, "eu-west-1".into())
+            .map(drop)
+    });
+    added.unwrap();
+    drop(store);
+    let service = Service::start(Config {
+        folder: folder.join("paguri"),
+        paths,
+        source: Arc::new(|_, _| {
+            Box::pin(async {
+                let ends_at = SystemTime::now() + Duration::from_secs(HOUR);
+                Ok(Keys::new("ASIA1".into(), "s".into(), "t".into(), ends_at).unwrap())
+            })
+        }),
+        sso: Sso::new(Stuck, |region| {
+            Client::stand_in(region, |_| async { Answer::NoConnection })
+        }),
+        saml: saml(),
+        iam: iam(),
+        now: Arc::new(SystemTime::now),
+    });
+    let service = service.unwrap();
+    let mut events = service.commands().listen();
+    service.commands().send(Command::Start {
+        session: session.unwrap(),
+        agreement: None,
+    });
+    loop {
+        if let Event::Changed(snapshot) = events.blocking_recv().unwrap()
+            && snapshot.sessions[0].1 == State::Active
+        {
+            return (service, events);
+        }
+    }
+}
+
+/// A keychain that asks the person, who does not answer.
+struct Stuck;
+
+impl Keychain for Stuck {
+    fn read(&self, _: &str) -> Result<Option<SecretString>, Error> {
+        loop {
+            std::thread::park();
+        }
+    }
+
+    fn write(&self, _: &str, _: &SecretString) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn delete(&self, _: &str) -> Result<(), Error> {
+        Ok(())
     }
 }

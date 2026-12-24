@@ -10,6 +10,7 @@ pub mod stand_in;
 use std::time::Duration;
 
 use aws_sdk_sso::config::http::HttpResponse;
+use aws_sdk_sso::config::retry::RetryConfig;
 use aws_sdk_sso::config::timeout::TimeoutConfig;
 use aws_sdk_sso::config::{AppName, BehaviorVersion, Region, SharedHttpClient};
 use aws_sdk_sso::error::{ProvideErrorMetadata, SdkError};
@@ -22,6 +23,10 @@ pub use sign_in::{Code, SignIn};
 const NAME: &str = "Paguri";
 /// Of one try; without it an answer that never comes is waited for.
 const LONGEST_TRY: Duration = Duration::from_secs(30);
+/// Of all tries of one call: less than the minute that a late renewal has.
+const LONGEST_CALL: Duration = Duration::from_secs(45);
+
+const TO_BE_REACHED: Duration = Duration::from_secs(5);
 
 const NO_LONGER: Error =
     Error::WrongInput("The keys have ended already. Check the clock of this computer");
@@ -115,6 +120,23 @@ impl Client {
             http,
         }
     }
+
+    /// Whether AWS gives keys in this region right now, whatever its answer is. The request is an
+    /// empty one, and goes the way of every other: also through a proxy.
+    pub async fn reachable(&self) -> bool {
+        let quick = aws_sdk_sts::Config::builder()
+            .retry_config(RetryConfig::disabled())
+            .timeout_config(
+                TimeoutConfig::builder()
+                    .operation_timeout(TO_BE_REACHED)
+                    .build(),
+            );
+        let call = self.sts.assume_role_with_saml().customize();
+        match call.config_override(quick).send().await {
+            Ok(_) => true,
+            Err(error) => error.raw_response().is_some(),
+        }
+    }
 }
 
 fn oidc(region: &str, http: Option<SharedHttpClient>) -> aws_sdk_ssooidc::Client {
@@ -146,5 +168,6 @@ fn sts(region: &str, http: Option<SharedHttpClient>) -> aws_sdk_sts::Client {
 fn timeouts() -> TimeoutConfig {
     TimeoutConfig::builder()
         .operation_attempt_timeout(LONGEST_TRY)
+        .operation_timeout(LONGEST_CALL)
         .build()
 }

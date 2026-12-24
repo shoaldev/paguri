@@ -747,6 +747,10 @@ impl MainWindow {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
+        // From the tray: a dialog that is open comes first.
+        if window.has_active_dialog(cx) {
+            return;
+        }
         let region = snapshot.default_region.clone();
         self.close_menu(window, cx);
         let view = cx.entity();

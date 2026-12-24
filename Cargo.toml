@@ -43,10 +43,16 @@ aws-smithy-runtime-api = { version = "1", features = ["client"] }
 aws-smithy-types = "1"
 # The keychain of the system, only inside `paguri_service::keychain`.
 keyring = "4.2"
-# Only in `paguri_aws` and `paguri_service`.
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
-# Pipes that a browser can be given on Windows, only inside `paguri_service::browser`.
-interprocess = "2.4"
+# Only in `paguri_aws` and `paguri_service`; in `paguri_ui` one of its channels.
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+# How a second copy of Paguri reaches the first, and pipes that a browser can be given on Windows.
+# Only inside `paguri_service`.
+interprocess = { version = "2.4", features = ["tokio"] }
+
+# The tray, only inside `paguri_ui::tray`. The default on Linux would need GTK.
+tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
+# Asks D-Bus on Linux whether anything shows a tray. The version that `ksni` uses.
+zbus = "5"
 
 # Development
 # Opens the browser, only in the example of `paguri_service`.

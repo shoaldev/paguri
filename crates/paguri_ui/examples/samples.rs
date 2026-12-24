@@ -1,4 +1,4 @@
-//! For developers: the window with made-up sessions and a made-up AWS (004 to 007 and 012,
+//! For developers: the window and the tray with made-up sessions and a made-up AWS (004 to 008 and 012,
 //! quickstart.md). Everything it writes, also its AWS files, is in `target/paguri-samples`. Cargo never puts an example into the program.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -6,7 +6,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use paguri_aws::stand_in::{Answer, Request};
@@ -24,7 +24,12 @@ use paguri_service::{Config, Service};
 use secrecy::SecretString;
 use serde_json::json;
 
-const USAGE: &str = "samples [how many, else the ten of the design]";
+const USAGE: &str = "samples [how many, else the ten of the design] [offline | login-ends]";
+/// With `offline`: when AWS Single Sign-On cannot be reached. The keys are renewed after a minute.
+const OFFLINE: std::ops::Range<Duration> = Duration::from_secs(45)..Duration::from_secs(240);
+const SHORT_KEYS: Duration = Duration::from_secs(11 * 60);
+/// With `login-ends`.
+const SHORT_LOGIN: Duration = Duration::from_secs(180);
 /// AWS refuses this one.
 const REFUSED: &str = "Data Platform";
 /// A login, as if the person had allowed it in the browser.
@@ -110,6 +115,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(count) => count.parse().map_err(|_| USAGE)?,
         None => SAMPLES.len(),
     };
+    let (keys, login, offline) = match args.next().as_deref() {
+        None => (HOUR, 8 * HOUR, false),
+        Some("offline") => (SHORT_KEYS, 8 * HOUR, true),
+        Some("login-ends") => (HOUR, SHORT_LOGIN, false),
+        Some(_) => return Err(USAGE.into()),
+    };
+    let begin = Instant::now();
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/paguri-samples");
     // `window.json` stays, to try whether the window comes back where it was.
     for old in ["workspace.json", ".aws/credentials", ".aws/config"] {
@@ -131,10 +143,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         |region| Client::stand_in(region, iam_keys),
         "Ada",
     );
-    let sso = Sso::new(keychain, |region| {
+    let sso = Sso::new(keychain, move |region| {
         let started = Arc::new(Mutex::new(SystemTime::now()));
         Client::stand_in(region, move |request| {
-            let answer = answer(&request, &mut started.lock().unwrap());
+            let answer = if offline && OFFLINE.contains(&begin.elapsed()) {
+                Answer::NoConnection
+            } else {
+                answer(&request, &mut started.lock().unwrap(), keys, login)
+            };
             async { answer }
         })
     });
@@ -328,8 +344,9 @@ impl Keychain for Memory {
     }
 }
 
-/// Plays AWS. `started` is when the login began; it is allowed after some seconds.
-fn answer(request: &Request, started: &mut SystemTime) -> Answer {
+/// Plays AWS. `started` is when the login began; it is allowed after some seconds. `keys` and
+/// `login`: how long they last.
+fn answer(request: &Request, started: &mut SystemTime, keys: Duration, login: Duration) -> Answer {
     let has = |what: &str| request.url.contains(what);
     let refuse = |name| Answer::Error(400, name, r#"{"message":"made up"}"#.into());
     let sso = || SAMPLES.iter().filter(|(_, role, ..)| !role.is_empty());
@@ -346,7 +363,7 @@ fn answer(request: &Request, started: &mut SystemTime) -> Answer {
         () if has("/token") && now < *started + ALLOWED_AFTER => {
             return refuse("AuthorizationPendingException");
         }
-        () if has("/token") => json!({"accessToken": "made-up", "expiresIn": 8 * 3600}),
+        () if has("/token") => json!({"accessToken": "made-up", "expiresIn": login.as_secs()}),
         () if has("/assignment/accounts") => {
             let accounts: BTreeSet<_> = sso().map(|(alias, ..)| *alias).collect();
             let account = |name| json!({"accountId": account_id(name), "accountName": name});
@@ -363,7 +380,7 @@ fn answer(request: &Request, started: &mut SystemTime) -> Answer {
             return Answer::Error(403, "ForbiddenException", "{}".into());
         }
         () if has("/federation/credentials") => {
-            let ends_at = (now + HOUR).duration_since(UNIX_EPOCH).unwrap();
+            let ends_at = (now + keys).duration_since(UNIX_EPOCH).unwrap();
             json!({"roleCredentials": {
                 "accessKeyId": "made-up-key", "secretAccessKey": "made-up-secret",
                 "sessionToken": "made-up-token", "expiration": ends_at.as_millis() as u64,

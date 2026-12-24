@@ -15,6 +15,9 @@ pub struct Layout {
     pub place: Option<Place>,
     /// Whether the sidebar is shown.
     pub sidebar: bool,
+    /// The person knows that nothing shows the icon of the tray (008).
+    #[serde(default)]
+    pub told_no_tray: bool,
 }
 
 impl Default for Layout {
@@ -22,6 +25,7 @@ impl Default for Layout {
         Self {
             place: None,
             sidebar: true,
+            told_no_tray: false,
         }
     }
 }
@@ -106,10 +110,20 @@ mod tests {
             let layout = Layout {
                 place: Some(place()),
                 sidebar,
+                told_no_tray: sidebar,
             };
             layout.save(&folder).unwrap();
             assert_eq!(Layout::load(&folder), layout);
         }
+    }
+
+    #[test]
+    fn a_file_from_before_the_tray_is_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let old = r#"{"place": null, "sidebar": false}"#;
+        fs::write(folder.path().join(FILE), old).unwrap();
+        let layout = Layout::load(folder.path());
+        assert!(!layout.sidebar && !layout.told_no_tray);
     }
 
     #[test]

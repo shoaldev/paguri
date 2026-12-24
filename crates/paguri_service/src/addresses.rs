@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use paguri_aws::LoginResponse;
 use paguri_core::address::{Address, AddressId};
-use paguri_core::session::{LoginRole, SessionId, SessionKind};
+use paguri_core::session::{LoginRole, Session, SessionId, SessionKind};
 
 use crate::browser::Closed;
 use crate::integrations::{Answer, Owner, Task};
@@ -298,6 +298,11 @@ impl Runner {
         *self.addresses.numbers.entry(id).or_default() += 1;
         self.addresses.needed.remove(&id);
         self.addresses.stopped.remove(&id);
+        let sessions = self.store.workspace().sessions().iter();
+        let of_address = sessions.filter(|s| self.place(s) == Some(Place::Address(id)));
+        for session in of_address.map(Session::id).collect::<Vec<_>>() {
+            self.stopped.remove(&session);
+        }
         match then {
             Then::LogOut => self.note_login(id, false),
             Then::Edit(url) => {

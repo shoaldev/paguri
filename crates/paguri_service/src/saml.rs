@@ -10,7 +10,7 @@ use paguri_core::keys::Keys;
 use paguri_core::session::{LoginRole, Session, SessionKind};
 
 use crate::browser::{Browser, Closed, Work};
-use crate::{Error, Source};
+use crate::{AwsError, Error, Source};
 
 /// For a page that may want the person: nobody can see that it does (research R6).
 const WITHOUT_PERSON: Duration = Duration::from_secs(15);
@@ -49,7 +49,14 @@ impl Saml {
             };
             let response = saml.response(address, WITHOUT_PERSON);
             let saml = saml.clone();
-            Box::pin(async move { saml.keys(&session, response.await?).await })
+            Box::pin(async move {
+                // A page that cannot be reached looks like one that wants the person. The browser
+                // starts with the first poll of `response`.
+                if !(saml.connect)(&session.region).reachable().await {
+                    return Err(AwsError::NoNetwork.into());
+                }
+                saml.keys(&session, response.await?).await
+            })
         })
     }
 

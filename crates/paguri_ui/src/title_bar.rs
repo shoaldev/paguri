@@ -13,7 +13,7 @@ use paguri_service::Link;
 use crate::assets::{Icon, icon, mark};
 use crate::theme::{self, color};
 use crate::widgets::{divider, icon_button, icon_button_with, on_click, turning};
-use crate::window::MainWindow;
+use crate::window::{CloseWindow, MainWindow};
 
 /// Whether the system's own buttons lie over the left of the bar.
 const BUTTONS_AT_THE_LEFT: bool = cfg!(target_os = "macos");
@@ -29,6 +29,8 @@ impl MainWindow {
             .h(theme::BAR)
             .pl(left)
             .bg(color(theme::PANEL))
+            // On Linux the bar has a button of its own, which does not ask whether it may.
+            .on_close_window(|_, window, cx| window.dispatch_action(Box::new(CloseWindow), cx))
             .child(
                 div()
                     .size_full()

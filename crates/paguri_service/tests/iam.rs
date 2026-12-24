@@ -577,11 +577,13 @@ async fn a_renewal_asks_only_when_the_person_wants_it() {
     assert_eq!(sessions.len(), 2);
     app.quiet(MINUTE).await;
     assert!(app.now.code.is_none(), "no dialog by itself");
+    assert!(app.now.needs_login && app.now.stopped.is_empty());
     app.send(Command::EnterCode(session));
     app.right_code("CI").await;
     app.quiet(60 * MINUTE).await;
     assert_eq!(app.is("CI"), State::Active);
     assert_eq!(app.is("Billing"), State::Active);
+    assert!(!app.now.needs_login);
 
     // Said again for the next one. This time nobody comes.
     let Event::CodeNeeded { .. } = app.other().await else {
@@ -595,10 +597,16 @@ async fn a_renewal_asks_only_when_the_person_wants_it() {
     }
     app.quiet(60 * MINUTE).await;
     assert_eq!(app.is("CI"), State::Inactive);
+    assert_eq!(app.now.stopped, [app.id("CI"), app.id("Billing")]);
+    assert!(app.now.needs_login);
     app.send(Command::EnterCode(session));
     app.right_code("CI").await;
     app.start("CI");
     app.state("CI", State::Active).await;
+    assert_eq!(app.now.stopped, [app.id("Billing")]);
+    assert!(!app.now.needs_login);
+    app.send(Command::DeleteSession(app.id("Billing")));
+    app.until(|s| s.stopped.is_empty()).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -701,6 +709,7 @@ async fn the_end_of_a_login_stops_a_chain() {
         Event::LoginEnded { stopped, .. } => assert_eq!(stopped, [chain]),
         other => panic!("{other:?}"),
     }
+    app.until(|s| s.needs_login && s.stopped == [chain]).await;
 }
 
 #[tokio::test(start_paused = true)]

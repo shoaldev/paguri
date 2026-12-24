@@ -10,6 +10,7 @@ use paguri_aws::Client;
 use paguri_core::aws_files::Paths;
 use paguri_service::browser::SystemBrowser;
 use paguri_service::iam::Iam;
+use paguri_service::instance::{self, Claim};
 use paguri_service::keychain::SystemKeychain;
 use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
@@ -22,33 +23,48 @@ fn main() {
     // Without a home folder: the current one. The window says what cannot be written.
     let home = env::home_dir().unwrap_or_default();
     let folder = folder(env::consts::OS, &home, |name| env::var_os(name));
+    // Before anything else: the start of a service removes the entries of another copy.
+    let instance = match instance::claim(&folder) {
+        Ok(Claim::First(instance)) => Ok(instance),
+        Ok(Claim::Shown) => return,
+        Err(error) => Err(error),
+    };
+    let service = instance.as_ref().map_err(Clone::clone);
+    let service = service.and_then(|instance| {
+        let service = Service::start(config(&home, &folder))?;
+        instance.listen(service.commands().clone());
+        Ok(service)
+    });
+    paguri_ui::run(service, folder);
+}
+
+fn config(home: &Path, folder: &Path) -> Config {
     let keychain = if DEVELOPMENT {
         "dev.coris.paguri.dev"
     } else {
         "dev.coris.paguri"
     };
     let sso = Sso::new(SystemKeychain::new(keychain), Client::new);
-    let saml = Saml::new(SystemBrowser::default(), Client::new, &folder);
+    let saml = Saml::new(SystemBrowser::default(), Client::new, folder);
     let user = env::var(if cfg!(windows) { "USERNAME" } else { "USER" });
     let iam = Iam::new(
         SystemKeychain::new(keychain),
         Client::new,
         &user.unwrap_or_default(),
     );
-    let service = Service::start(Config {
-        folder: folder.clone(),
+    Config {
+        folder: folder.into(),
         paths: Paths::new(
             env::var_os("AWS_SHARED_CREDENTIALS_FILE").as_deref(),
             env::var_os("AWS_CONFIG_FILE").as_deref(),
-            &home,
+            home,
         ),
         source: iam.source(saml.source(sso.source())),
         sso,
         saml,
         iam,
         now: Arc::new(SystemTime::now),
-    });
-    paguri_ui::run(service, folder);
+    }
 }
 
 /// Where `workspace.json` and `window.json` are (004, research R13).

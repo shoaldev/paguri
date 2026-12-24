@@ -11,7 +11,8 @@ Terraform, sops or kustomize can use its named profile. It works like Leapp, is 
 under a named profile of your choice (002 to 006). For a company that signs in with SAML, add an IAM Role Federated session
 (012): it needs Chrome, Edge, Brave or Chromium, and you log in in a small window of it, which then
 closes by itself. IAM Role Chained assumes a role from another session, and IAM User keeps its access keys in
-the keychain and asks for an MFA code (007). The tray comes next (008). To look around without an AWS account, use
+the keychain and asks for an MFA code (007). Closing the window leaves Paguri in the tray, where it keeps the keys fresh, also after a sleep or
+without a network for a while, until you choose Quit (008). To look around without an AWS account, use
 the made-up sessions below. The order of work is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#milestones).
 
@@ -33,7 +34,7 @@ the libraries that [CI](.github/workflows/ci.yml) installs.
 ```sh
 cargo build --workspace
 cargo test --workspace
-cargo run -p paguri_ui --example samples   # the window with made-up sessions
+cargo run -p paguri_ui --example samples   # the window and the tray with made-up sessions
 ```
 
 - [CLAUDE.md](CLAUDE.md): how coding agents work here

@@ -107,7 +107,7 @@ After the app is killed, its next start cleans up.
 - **FR-008**: Everything in the AWS files that Paguri did not write MUST stay the same byte for byte.
 - **FR-009**: Before replacing a foreign entry, in either AWS file, the app MUST ask, and on agreement keep a copy of the file ending in `.before-paguri`. An earlier copy is never overwritten. In the config file only the role and Single Sign-On lines are taken out.
 - **FR-010**: A file MUST be replaced atomically, under a lock, readable only by the user. A file that cannot be parsed MUST NOT be written.
-- **FR-011**: Keys MUST be renewed 10 minutes before they end, measured by the clock of the system, and checked within 10 seconds after the computer wakes up. Network failures are retried with growing pauses until the keys end; a refusal stops the session.
+- **FR-011**: Keys MUST be renewed 10 minutes before they end, measured by the clock of the system, and checked within 10 seconds after the computer wakes up. Failures that may pass are retried with growing pauses until the keys end; a refusal stops the session. Without a network the session stays active when its keys end, and gets new ones when the network is back (008).
 - **FR-012**: Sessions, profiles and options MUST be kept between starts in a file without secrets that has a version number. A newer file is reported and left alone.
 - **FR-013**: Logs and errors MUST NOT contain a key or a token.
 - **FR-014**: The three quality gates MUST run on macOS, Windows and Linux for every change.

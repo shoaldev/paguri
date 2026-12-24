@@ -416,6 +416,49 @@ async fn keys_are_renewed_without_a_window() {
     assert!(page.silent > 2 * 9, "{}", page.silent);
 }
 
+/// 008: a company is not asked for while AWS cannot be reached.
+#[tokio::test(start_paused = true)]
+async fn an_outage_is_not_a_login_that_ended() {
+    let mut app = App::active().await;
+    app.quiet(45 * MINUTE).await;
+    let silent = app.company.page().silent;
+    app.company.page().online = false;
+    assert!(matches!(app.other().await, Event::NoNetwork { .. }));
+    app.quiet(5 * 60 * MINUTE).await;
+    assert_eq!(app.now.sessions[0].1, State::Active);
+    assert_eq!(app.link(), Link::LoggedIn);
+    assert_eq!(app.company.page().silent, silent, "no browser");
+
+    // A start says so, and opens no window.
+    app.start("Data");
+    let Event::Failed { error, .. } = app.other().await else {
+        panic!()
+    };
+    assert_eq!(error, Error::Aws(paguri_aws::Error::NoNetwork));
+    app.company.page().online = true;
+    assert_eq!(app.other().await, Event::NetworkBack);
+    app.quiet(30 * MINUTE).await;
+    assert_eq!(app.company.page().windows, 1);
+}
+
+/// 008: the page may be behind a VPN that is not there yet.
+#[tokio::test(start_paused = true)]
+async fn after_a_sleep_the_page_has_a_minute() {
+    let mut app = App::active().await;
+    app.company.page().logged_in = false;
+    app.aws.clock.sleep(8 * 60 * MINUTE);
+    app.quiet(55 * SECOND).await;
+    app.company.page().logged_in = true;
+    app.quiet(5 * MINUTE).await;
+    assert_eq!(app.now.sessions[0].1, State::Active);
+
+    app.company.page().logged_in = false;
+    app.aws.clock.sleep(8 * 60 * MINUTE);
+    assert!(matches!(app.other().await, Event::LoginNeeded { .. }));
+    app.state("Shop", State::Inactive).await;
+    app.quiet(MINUTE).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn two_starts_at_once_share_one_window() {
     let mut app = App::new().await;
@@ -465,6 +508,7 @@ async fn one_failure_says_nothing_and_the_second_asks_for_a_login() {
     assert!(left > 8 * MINUTE, "{left:?}");
     app.quiet(MINUTE).await;
     assert_eq!(app.now.sessions[0].1, State::Active, "the keys still work");
+    assert!(app.now.needs_login && app.now.stopped.is_empty());
     assert_eq!(app.company.page().windows, 1, "no window by itself");
     assert_eq!(app.link(), Link::LoggedOut);
 
@@ -475,6 +519,7 @@ async fn one_failure_says_nothing_and_the_second_asks_for_a_login() {
     app.send(Command::ContinueLogIn);
     app.quiet(3 * 60 * MINUTE).await;
     assert_eq!(app.now.sessions[0].1, State::Active, "it went on");
+    assert!(!app.now.needs_login);
     assert_eq!(app.company.page().windows, 2);
     assert_eq!(app.link(), Link::LoggedIn);
 
@@ -505,11 +550,20 @@ async fn a_session_that_stopped_for_want_of_a_login_starts_after_it() {
     app.state("Shop", State::Inactive).await;
     app.quiet(MINUTE).await;
     assert!(!app.credentials().contains("[shop]"));
+    assert_eq!(app.now.stopped, [app.id("Shop")]);
+    assert!(app.now.needs_login);
     app.send(Command::LogInToAddress(app.address()));
     app.window().await;
     app.company.page().logged_in = true;
     app.send(Command::ContinueLogIn);
     app.state("Shop", State::Active).await;
+    assert!(app.now.stopped.is_empty() && !app.now.needs_login);
+
+    app.company.page().logged_in = false;
+    assert!(matches!(app.other().await, Event::LoginNeeded { .. }));
+    app.until(|s| !s.stopped.is_empty()).await;
+    app.send(Command::LogOutOfAddress(app.address()));
+    app.until(|s| s.stopped.is_empty() && !s.needs_login).await;
 }
 
 #[tokio::test(start_paused = true)]

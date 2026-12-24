@@ -291,7 +291,6 @@ impl MainWindow {
             self.close_form(window, cx);
         }
         self.close_menu(window, cx);
-        open_page(&code, cx);
         let view = cx.weak_entity();
         let (again, cancel) = (cx.focus_handle(), cx.focus_handle());
         let (again, cancel) = (again.tab_stop(true), cancel.tab_stop(true));
@@ -356,7 +355,7 @@ impl MainWindow {
 }
 
 /// The address comes from AWS; nothing but a page is opened.
-fn open_page(code: &Code, cx: &gpui_kit::App) {
+pub fn open_page(code: &Code, cx: &gpui_kit::App) {
     if code.url.starts_with("https://") {
         cx.open_url(&code.url);
     }

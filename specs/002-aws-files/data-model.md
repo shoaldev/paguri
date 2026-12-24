@@ -45,8 +45,9 @@ stateDiagram-v2
 add lines to the file.
 
 - Renew at `ends_at − 10 min`, and not before `received + 1 min`.
-- After a network failure: pause 5 s, 10 s, 20 s … 5 min, until `ends_at`. Then the session stops, also when a renewal is
+- After a failure that may pass: pause 5 s, 10 s, 20 s … 5 min, until `ends_at`. Then the session stops, also when a renewal is
   still running. Only the first failure in a row is reported.
+- Without a network: pause 5 s, 10 s, 15 s, and the session does not stop at `ends_at` (008).
 - Keys that ended while the computer slept get one renewal, of 60 s at most, before the session stops.
 - After a refusal: the session stops.
 - A failure while starting ends the start; nothing is tried again.

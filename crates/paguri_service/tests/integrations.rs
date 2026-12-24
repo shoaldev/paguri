@@ -555,6 +555,8 @@ async fn the_end_is_said_before_and_when_it_comes() {
     let near = |a: std::time::SystemTime, b| a.max(b).duration_since(a.min(b)).unwrap() < MINUTE;
     assert!(near(ends_at, ends));
     assert!(near(app.aws.clock.now(), ends - 15 * MINUTE));
+    app.quiet(MINUTE).await;
+    assert!(!app.snapshot().needs_login, "it still works");
 
     let ended = Event::LoginEnded {
         integration: app.id(),
@@ -566,6 +568,39 @@ async fn the_end_is_said_before_and_when_it_comes() {
     assert!(app.quiet(60 * MINUTE).await.is_empty());
     assert_eq!(app.link(), Link::LoggedOut);
     assert_eq!(app.aws.asked_for(LOGIN), 1, "no browser by itself");
+    assert_eq!(app.snapshot().stopped, [session]);
+    assert!(app.snapshot().needs_login);
+
+    // The login brings nothing back by itself, but nothing is needed any more.
+    app.send(Command::LogIn(app.id()));
+    app.until(|s| !s.needs_login).await;
+    app.quiet(MINUTE).await;
+    assert_eq!(app.snapshot().stopped, [session]);
+    app.start(session);
+    app.until(|s| s.stopped.is_empty()).await;
+
+    // Whoever logs out knows it.
+    assert!(matches!(app.told().await, Event::LoginEnds { .. }));
+    assert!(matches!(app.told().await, Event::LoginEnded { .. }));
+    app.until(|s| s.needs_login).await;
+    app.send(Command::LogOut(app.id()));
+    app.until(|s| !s.needs_login && s.stopped.is_empty()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_person_stops_needs_no_login() {
+    let app = &mut App::synced(Aws::new(8 * HOUR, false)).await;
+    let session = app.session(0).id();
+    app.start(session);
+    app.state(session, State::Active).await;
+    app.send(Command::Stop(session));
+    app.state(session, State::Inactive).await;
+    assert!(app.snapshot().stopped.is_empty());
+    app.start(session);
+    app.state(session, State::Active).await;
+    app.send(Command::LogOut(app.id()));
+    app.until(|s| s.sessions.is_empty()).await;
+    assert!(app.snapshot().stopped.is_empty() && !app.snapshot().needs_login);
 }
 
 #[tokio::test(start_paused = true)]

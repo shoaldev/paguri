@@ -11,6 +11,8 @@ const BEFORE_THE_END: Duration = Duration::from_secs(10 * 60);
 const BETWEEN_KEYS: Duration = Duration::from_secs(60);
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
 const LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
+/// A try that finds no network costs almost nothing, and the network may be back at any moment.
+const LONGEST_PAUSE_OFFLINE: Duration = Duration::from_secs(15);
 
 /// Keys of a session. In memory and in the credentials file; those that an MFA code gave also in the
 /// keychain.
@@ -136,6 +138,11 @@ pub fn pause_after(failures: u32) -> Duration {
     FIRST_PAUSE.saturating_mul(doubled).min(LONGEST_PAUSE)
 }
 
+/// The same after a try that found no network: 15 seconds at most.
+pub fn pause_offline(failures: u32) -> Duration {
+    pause_after(failures).min(LONGEST_PAUSE_OFFLINE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +219,11 @@ mod tests {
         let seconds: Vec<_> = (1..=8).map(|n| pause_after(n).as_secs()).collect();
         assert_eq!(seconds, [5, 10, 20, 40, 80, 160, 300, 300]);
         assert_eq!(pause_after(u32::MAX), LONGEST_PAUSE);
+    }
+
+    #[test]
+    fn pauses_without_a_network_stay_short() {
+        let seconds: Vec<_> = (1..=5).map(|n| pause_offline(n).as_secs()).collect();
+        assert_eq!(seconds, [5, 10, 15, 15, 15]);
     }
 }

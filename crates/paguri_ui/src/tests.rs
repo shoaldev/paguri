@@ -5,16 +5,18 @@
 #[path = "../../paguri_service/tests/common/mod.rs"]
 mod common;
 
+use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use gpui_kit::component::{Root, WindowExt as _};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, MouseButton,
-    SystemNotificationResponse, TestAppContext, Window,
+    AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, MouseButton, SystemNotification,
+    SystemNotificationResponse, Task, TestAppContext, VisualTestContext, Window,
 };
 use paguri_core::aws_files::Paths;
 use paguri_core::integration::IntegrationId;
@@ -28,14 +30,22 @@ use tokio::sync::{mpsc, oneshot};
 
 use common::{Aws, Company, HOUR, PAGE as COMPANY_PAGE, Person, Sts, role};
 
+use crate::background::Background;
 use crate::integration_form::Form;
 use crate::theme;
-use crate::window::{MainWindow, bind_keys};
+use crate::tray::{self, Click, Entry, Shape};
+use crate::window::{CloseWindow, MainWindow, Quit, bind_keys};
 
 type Reply = oneshot::Sender<Result<Keys, Error>>;
 
 /// Alias, role, profile, region, pinned. No role: an IAM user.
 type Sample = (&'static str, &'static str, &'static str, &'static str, bool);
+
+const OPTIONS: &str = if cfg!(windows) {
+    "Options"
+} else {
+    "Options…"
+};
 
 const SAMPLES: [Sample; 4] = [
     ("Shop", "ReadOnly", "shop-prod", "ap-southeast-1", false),
@@ -48,6 +58,9 @@ struct Harness<'a> {
     cx: &'a mut TestAppContext,
     window: AnyWindowHandle,
     view: Entity<MainWindow>,
+    background: Entity<Background>,
+    /// Whether something shows the icon of the tray.
+    tray: Rc<Cell<bool>>,
     requests: mpsc::UnboundedReceiver<(Session, Reply)>,
     /// The service runs here, only while the test lets it.
     runtime: tokio::runtime::Runtime,
@@ -140,11 +153,15 @@ impl<'a> Harness<'a> {
         };
         let (commands, runner) = prepare(config).unwrap();
         runtime.spawn(runner.run());
-        let (window, view) = open(cx, Ok(commands), data);
+        let tray = Rc::new(Cell::new(true));
+        let background = open(cx, Ok(commands), data, tray.clone());
+        let (window, view) = window_of(cx, &background).expect("a window");
         let mut harness = Self {
             cx,
             window,
             view,
+            background,
+            tray,
             requests,
             runtime,
             folder,
@@ -165,7 +182,10 @@ impl<'a> Harness<'a> {
                 .block_on(async { tokio::time::sleep(Duration::from_millis(1)).await });
         }
         self.cx.run_until_parked();
-        draw(self.cx, self.window);
+        if let Some((window, view)) = window_of(self.cx, &self.background) {
+            (self.window, self.view) = (window, view);
+            draw(self.cx, window);
+        }
     }
 
     /// Does something in the window and waits for what follows.
@@ -223,7 +243,7 @@ impl<'a> Harness<'a> {
 
     /// Of the only session with this role.
     fn state(&mut self, role: &str) -> State {
-        self.view.read_with(self.cx, |v, _| {
+        self.background.read_with(self.cx, |v, _| {
             let sessions = &v.snapshot.as_ref().unwrap().sessions;
             let is = |s: &Session| paguri_core::list::Column::Role.text(s) == role;
             sessions.iter().find(|(s, _)| is(s)).unwrap().1
@@ -336,22 +356,33 @@ fn open(
     cx: &mut TestAppContext,
     commands: Result<Commands, Error>,
     folder: PathBuf,
-) -> (AnyWindowHandle, Entity<MainWindow>) {
-    cx.update(|cx| {
+    tray: Rc<Cell<bool>>,
+) -> Entity<Background> {
+    let background = cx.update(|cx| {
         gpui_kit::init(cx);
         theme::install(cx);
         bind_keys(cx);
         cx.set_app_identity("dev.coris.paguri", "Paguri");
         // Animations follow the clock of the computer, not that of the test.
         cx.set_reduce_motion(true);
+        let has_tray = Rc::new(move |_: &App| Task::ready(tray.get()));
+        let background = Background::new(commands, folder, has_tray, cx);
+        background.update(cx, |b, cx| b.open(cx));
+        background
     });
-    let mut view = None;
-    let window = cx.add_window(|window, cx| {
-        let made = cx.new(|cx| MainWindow::new(commands, folder, window, cx));
-        view = Some(made.clone());
-        Root::new(made, window, cx)
-    });
-    (window.into(), view.unwrap())
+    cx.run_until_parked();
+    background
+}
+
+fn window_of(
+    cx: &mut TestAppContext,
+    background: &Entity<Background>,
+) -> Option<(AnyWindowHandle, Entity<MainWindow>)> {
+    cx.update(|cx| {
+        background.update(cx, |b, cx| {
+            b.in_window(cx, |_, window, cx| (window.window_handle(), cx.entity()))
+        })
+    })
 }
 
 fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) {
@@ -540,7 +571,9 @@ fn says_why_there_is_no_service(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("workspace.json");
     let error = paguri_core::Error::NewerWorkspace { path };
-    let (window, _) = open(cx, Err(error.into()), folder.path().into());
+    let tray = Rc::new(Cell::new(true));
+    let background = open(cx, Err(error.into()), folder.path().into(), tray);
+    let (window, _) = window_of(cx, &background).unwrap();
     draw(cx, window);
     let checked = cx.update_window(window, |_, w, _| {
         assert!(w.try_find("problem").is_some());
@@ -670,7 +703,8 @@ fn the_sidebar_is_kept(cx: &mut TestAppContext) {
     assert!(!layout.sidebar);
     assert!(layout.place.is_some());
 
-    let (window, _) = open(app.cx, Err(refused()), folder);
+    let background = open(app.cx, Err(refused()), folder, app.tray.clone());
+    let (window, _) = window_of(app.cx, &background).unwrap();
     draw(app.cx, window);
     let checked = app.cx.update_window(window, |_, w, _| {
         assert!(w.try_find("sidebar-lines").is_none());
@@ -1357,7 +1391,7 @@ impl Harness<'_> {
 
     /// Of the only session with this role.
     fn with_role(&mut self, role: &str) -> Session {
-        self.view.read_with(self.cx, |v, _| {
+        self.background.read_with(self.cx, |v, _| {
             let sessions = &v.snapshot.as_ref().unwrap().sessions;
             let is = |s: &Session| paguri_core::list::Column::Role.text(s) == role;
             sessions.iter().find(|(s, _)| is(s)).unwrap().0.clone()
@@ -1618,6 +1652,513 @@ fn says_that_the_company_wants_a_login(cx: &mut TestAppContext) {
     assert_eq!(app.state("Developer"), State::Active);
 }
 
+// 008, story 3: no network.
+
+impl Harness<'_> {
+    /// Every try for `time` ends like this.
+    fn renewals_fail(&mut self, time: Duration, error: &Error) {
+        for _ in 0..time.as_secs() / 5 {
+            self.wait(Duration::from_secs(5));
+            while let Ok((_, reply)) = self.requests.try_recv() {
+                let _ = reply.send(Err(error.clone()));
+            }
+        }
+        self.settle();
+    }
+}
+
+#[gpui_kit::test]
+fn says_once_that_there_is_no_network(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    for role in ["Admin", "Audit"] {
+        app.start(role);
+        app.answer(Ok(()));
+    }
+    app.wait(Duration::from_secs(50 * 60 - 60));
+    let gone = paguri_aws::Error::NoNetwork.into();
+    app.renewals_fail(Duration::from_secs(90), &gone);
+    assert_eq!(app.messages(), 0, "seconds are not worth a message");
+    app.renewals_fail(Duration::from_secs(60), &gone);
+    assert_eq!(app.messages(), 1);
+    app.later(Duration::from_secs(60));
+    app.renewals_fail(Duration::from_secs(HOUR), &gone);
+    assert_eq!(app.messages(), 1, "it stays");
+    assert_eq!(app.state("Admin"), State::Active);
+
+    app.wait(Duration::from_secs(30));
+    app.answer(Ok(()));
+    app.closed();
+    assert_eq!(app.messages(), 0);
+}
+
+// 008, story 1: without the window.
+
+impl Harness<'_> {
+    fn is_open(&mut self) -> bool {
+        window_of(self.cx, &self.background).is_some()
+    }
+
+    /// With the button of the window. Whether it may go at once.
+    fn close(&mut self) -> bool {
+        let closed = VisualTestContext::from_window(self.window, self.cx).simulate_close();
+        self.settle();
+        closed
+    }
+
+    fn click_tray(&mut self, click: Click) {
+        self.background
+            .update(self.cx, |b, cx| b.clicked(click, cx));
+        self.settle();
+    }
+
+    fn toggle_in_tray(&mut self, role: &str) {
+        let id = self.with_role(role).id();
+        self.click_tray(Click::Toggle(id));
+    }
+
+    /// Of the menu: a check mark, the label, and brackets around what is off.
+    fn tray(&mut self) -> Vec<String> {
+        let shown = self
+            .background
+            .read_with(self.cx, |b, _| tray::shown(b.snapshot.as_ref()));
+        let text = |entry: &Entry| match entry {
+            Entry::Separator => "-".to_owned(),
+            Entry::Item { label, enabled, .. } if !enabled => format!("({label})"),
+            Entry::Item { label, checked, .. } if *checked => format!("✓ {label}"),
+            Entry::Item { label, .. } => label.clone(),
+        };
+        shown.entries.iter().map(text).collect()
+    }
+
+    fn icon(&mut self) -> (Shape, String) {
+        self.background.read_with(self.cx, |b, _| {
+            let shown = tray::shown(b.snapshot.as_ref());
+            (shown.shape, shown.tooltip)
+        })
+    }
+
+    /// Title and text of the last notification of the system, and how many there were.
+    fn notified(&mut self) -> (usize, String, String) {
+        let shown = self.cx.shown_system_notifications();
+        let last = shown.last();
+        let text = |f: fn(&SystemNotification) -> String| last.map(f).unwrap_or_default();
+        (
+            shown.len(),
+            text(|n| n.title.to_string()),
+            text(|n| n.body.to_string()),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn the_window_closes_and_comes_back(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.start("Admin");
+    app.answer(Ok(()));
+    app.click("Hide sidebar");
+    app.add_user("Robot", DEVICE, "eu-west-1");
+    app.start_named("Robot");
+    app.settle();
+    assert!(app.asks_for_code());
+    let old = app.view.downgrade();
+    assert!(!app.close(), "only when it is known who shows the icon");
+    assert!(!app.is_open());
+    assert_eq!(app.state("Admin"), State::Active);
+    app.wait(Duration::from_secs(51 * 60));
+    app.answer(Ok(()));
+    assert_eq!(app.state("Admin"), State::Active, "renewed");
+    assert!(
+        !app.is_open(),
+        "not for a renewal, and not twice for a code"
+    );
+
+    app.click_tray(Click::Show);
+    assert!(app.is_open());
+    assert_eq!(app.rows()[0], "Shop Admin");
+    assert!(app.has("Show sidebar"), "as it was left");
+    assert!(app.asks_for_code(), "it is still asked for");
+    app.cx.run_until_parked();
+    assert!(old.upgrade().is_none(), "nothing of the old window is left");
+    let window = app.window;
+    app.click_tray(Click::Show);
+    assert_eq!(app.window, window, "no second one");
+}
+
+#[gpui_kit::test]
+fn a_login_of_aws_opens_the_window_and_its_page_once(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.aws.change(|aws| aws.person = Person::Waits);
+    app.close();
+    app.click_tray(Click::Sync);
+    assert!(app.is_open());
+    assert!(app.there("log-in"));
+    assert_eq!(app.cx.opened_url().as_deref(), Some(PAGE));
+
+    app.close();
+    app.wait(Duration::from_secs(10));
+    assert!(!app.is_open(), "the person has closed it");
+    app.cx.update(|cx| cx.open_url("https://example.com"));
+    app.click_tray(Click::Show);
+    assert!(app.there("log-in"));
+    let page = app.cx.opened_url();
+    assert_eq!(page.as_deref(), Some("https://example.com"), "not again");
+    app.browser(Person::Allows);
+    assert!(!app.there("log-in"));
+}
+
+#[gpui_kit::test]
+fn a_page_of_a_company_opens_the_window(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_federated("Platform", "Operator");
+    app.close();
+    app.toggle_in_tray("Operator");
+    app.wait(Duration::from_secs(1));
+    assert!(app.is_open() && app.there("log-in"));
+    // The choice of a role as well.
+    app.close();
+    app.company.page().logged_in = true;
+    app.send(Command::ContinueLogIn);
+    app.wait(Duration::from_secs(20));
+    assert!(app.is_open() && app.has("Choose another role"));
+}
+
+#[gpui_kit::test]
+fn a_code_and_a_question_open_the_window(cx: &mut TestAppContext) {
+    let foreign = "[billing]\naws_access_key_id = AKIAEXAMPLE\n";
+    let mut app = Harness::with(cx, &SAMPLES, foreign);
+    app.add_user("Robot", DEVICE, "eu-west-1");
+    app.close();
+    app.toggle_in_tray("Audit");
+    assert!(app.is_open());
+    assert!(app.has("Replace billing?"));
+
+    app.close();
+    let id = app.named("Robot").0.id();
+    app.click_tray(Click::Toggle(id));
+    app.wait(SECOND);
+    assert!(app.is_open());
+    assert!(app.asks_for_code());
+}
+
+#[gpui_kit::test]
+fn what_failed_without_a_window_is_said_in_the_next(cx: &mut TestAppContext) {
+    let mut app = login_ends(cx);
+    app.add_user("Robot", "", "eu-west-1");
+    let robot = app.named("Robot").0.id();
+    app.close();
+    app.wait(Duration::from_secs(660));
+    // Twice about one session.
+    let refuses = Some(("GetSessionToken", "AccessDenied"));
+    app.sts.state().refuses = refuses;
+    for _ in 0..2 {
+        app.click_tray(Click::Toggle(robot));
+        app.wait(SECOND);
+    }
+    assert!(!app.is_open());
+    app.click_tray(Click::Show);
+    assert_eq!(app.messages(), 2, "the login that ended, and the session");
+
+    // It works after all.
+    app.close();
+    for refuses in [refuses, None] {
+        app.sts.state().refuses = refuses;
+        app.click_tray(Click::Toggle(robot));
+        app.wait(SECOND);
+    }
+    assert_eq!(app.named("Robot").1, State::Active);
+    app.click_tray(Click::Show);
+    assert_eq!(app.messages(), 0);
+}
+
+#[gpui_kit::test]
+fn a_login_that_came_is_not_missed(cx: &mut TestAppContext) {
+    let mut app = login_ends(cx);
+    app.close();
+    app.wait(Duration::from_secs(660));
+    app.aws.change(|aws| aws.life = HOUR);
+    let tag = format!("login-{}", app.integration_id().number());
+    app.respond(&tag, Some("log-in"));
+    assert!(app.is_open(), "a click opens it");
+    app.browser(Person::Allows);
+    app.close();
+    app.click_tray(Click::Show);
+    assert_eq!(app.messages(), 0);
+}
+
+#[gpui_kit::test]
+fn without_a_tray_the_window_stays(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.tray.set(false);
+    assert!(!app.close());
+    assert!(app.is_open());
+    assert_eq!(app.messages(), 1);
+    let (count, title, text) = app.notified();
+    assert_eq!((count, &*title), (1, "No tray on this desktop"));
+    assert!(text.starts_with("Closing the window minimizes it"));
+    app.click("Close message");
+    app.closed();
+    app.close();
+    assert_eq!((app.messages(), app.notified().0), (0, 1), "once ever");
+    assert!(Layout::load(&app.folder.path().join("paguri")).told_no_tray);
+
+    // An extension that is switched on later. This time by the button that the bar draws.
+    app.tray.set(true);
+    app.cx.update(|cx| cx.dispatch_action(&CloseWindow));
+    app.settle();
+    assert!(!app.is_open());
+}
+
+#[gpui_kit::test]
+fn without_a_service_closing_is_the_end(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let tray = Rc::new(Cell::new(true));
+    let error = Error::AlreadyRuns;
+    let background = open(cx, Err(error), folder.path().into(), tray);
+    let (window, _) = window_of(cx, &background).unwrap();
+    let said = cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let text = "Paguri runs already and does not answer. End it, then start it again.";
+        !w.find_all_by_label(text).is_empty() || w.try_find("problem").is_some()
+    });
+    assert!(said.unwrap());
+    assert!(VisualTestContext::from_window(window, cx).simulate_close());
+}
+
+#[gpui_kit::test]
+fn the_end_of_the_service_and_quit_are_the_end(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    let quits = Rc::new(Cell::new(0));
+    let count = quits.clone();
+    app.cx.update(|cx| {
+        cx.on_action(move |_: &Quit, _| count.set(count.get() + 1));
+    });
+    app.click_tray(Click::Quit);
+    assert_eq!(quits.get(), 1);
+    app.close();
+    app.click_tray(Click::Quit);
+    assert_eq!(quits.get(), 2, "without a window too");
+    app.send(Command::ShutDown);
+    assert_eq!(quits.get(), 3);
+}
+
+#[gpui_kit::test]
+fn a_second_copy_shows_the_window(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.close();
+    app.send(Command::Show);
+    assert!(app.is_open());
+}
+
+#[gpui_kit::test]
+fn the_menu_does_the_daily_work(cx: &mut TestAppContext) {
+    let mut app = login_ends(cx);
+    app.add_user("Robot", "", "eu-west-1");
+    let rest = ["Show Paguri", "Sync", OPTIONS, "-", "Quit Paguri"];
+    let expect = |app: &mut Harness, sessions: &[&str]| {
+        assert_eq!(app.tray(), [sessions, &rest[..]].concat());
+    };
+    expect(&mut app, &["✓ Shop · ReadOnly", "-"]);
+    assert_eq!(
+        app.icon(),
+        (Shape::Active, "Paguri: 1 session active".into())
+    );
+
+    // Open or closed, it is the same.
+    for _ in 0..2 {
+        app.toggle_in_tray("ReadOnly");
+        expect(&mut app, &[]);
+        assert_eq!(app.icon(), (Shape::Idle, "Paguri".into()));
+        app.toggle_in_tray("ReadOnly");
+        app.answer(Ok(()));
+        expect(&mut app, &["✓ Shop · ReadOnly", "-"]);
+        if app.is_open() {
+            app.close();
+        }
+    }
+
+    // Pinned ones, a user without a role, and one that starts.
+    for (alias, new) in [("Robot", "R&D"), ("Shop", "Shop")] {
+        let mut session = app.named(alias).0;
+        session.pinned = true;
+        session.alias = new.into();
+        app.send(Command::ChangeSession(session));
+    }
+    expect(&mut app, &["✓ Shop · ReadOnly", "-", "R&&D", "-"]);
+    let user = app.named("R&D").0.id();
+    app.click_tray(Click::Toggle(user));
+    expect(&mut app, &["✓ Shop · ReadOnly", "-", "R&&D", "-"]);
+    app.wait(SECOND);
+    expect(&mut app, &["✓ Shop · ReadOnly", "✓ R&&D", "-"]);
+    assert_eq!(app.icon().1, "Paguri: 2 sessions active");
+
+    // What the end of a login stopped stays, and a click logs in first.
+    app.wait(Duration::from_secs(660));
+    expect(&mut app, &["✓ R&&D", "Shop · ReadOnly", "-"]);
+    let needs = (Shape::LoginEnded, "Paguri: login ended".to_owned());
+    assert_eq!(app.icon(), needs, "also beside an active one");
+    app.aws.change(|aws| {
+        aws.life = HOUR;
+        aws.person = Person::Waits;
+    });
+    assert!(!app.is_open());
+    app.toggle_in_tray("ReadOnly");
+    app.answer(Err(paguri_aws::Error::NotSignedIn.into()));
+    assert!(app.is_open() && app.there("log-in"));
+    app.browser(Person::Allows);
+    app.answer(Ok(()));
+    expect(&mut app, &["✓ Shop · ReadOnly", "✓ R&&D", "-"]);
+    assert_eq!(app.icon().0, Shape::Active);
+}
+
+#[gpui_kit::test]
+fn options_from_the_menu(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    for _ in 0..2 {
+        app.click_tray(Click::Options);
+        assert!(app.has("AWS Region"));
+    }
+    app.press("escape");
+    assert!(!app.dialog(), "it was there once");
+    app.close();
+    app.click_tray(Click::Options);
+    assert!(app.is_open() && app.has("AWS Region"));
+}
+
+#[gpui_kit::test]
+fn an_empty_menu_has_no_groups(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let tray = Rc::new(Cell::new(true));
+    let nothing = open(cx, Err(refused()), folder.path().into(), tray);
+    let shown = nothing.read_with(cx, |b, _| tray::shown(b.snapshot.as_ref()));
+    assert_eq!(shown.entries.len(), 5);
+    let off = |e: &&Entry| matches!(e, Entry::Item { enabled: false, .. });
+    let off: Vec<_> = shown.entries.iter().filter(off).collect();
+    assert!(matches!(
+        off[..],
+        [Entry::Item {
+            click: Click::Sync,
+            ..
+        }]
+    ));
+}
+
+#[gpui_kit::test]
+fn the_drawings_differ_in_shape_and_color(cx: &mut TestAppContext) {
+    let drawn = [Shape::Idle, Shape::Active, Shape::LoginEnded]
+        .map(|shape| cx.update(|cx| tray::pixels(shape, cx)).unwrap());
+    let shape = |(_, _, pixels): &(u32, u32, Vec<u8>)| -> Vec<bool> {
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3] > 127)
+            .collect()
+    };
+    for (width, height, pixels) in &drawn {
+        assert_eq!((*width, *height), (44, 44));
+        assert_eq!(pixels.len(), 44 * 44 * 4);
+    }
+    // macOS shows nothing else.
+    assert_ne!(shape(&drawn[0]), shape(&drawn[1]));
+    assert_ne!(shape(&drawn[1]), shape(&drawn[2]));
+    assert_ne!(shape(&drawn[0]), shape(&drawn[2]));
+
+    let near = |a: &[u8], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 8);
+    let has = |n: usize, color| {
+        let mut pixels = drawn[n].2.as_chunks::<4>().0.iter();
+        pixels.any(|p| p[3] == 255 && near(&p[..3], color))
+    };
+    let (blue, light) = ([0x61, 0xaf, 0xef], [0xd7, 0xda, 0xe0]);
+    let (green, yellow) = ([0x98, 0xc3, 0x79], [0xe5, 0xc0, 0x7b]);
+    assert!((0..3).all(|n| has(n, blue) && has(n, light)));
+    assert!(has(1, green) && has(2, yellow) && !has(0, green) && !has(0, yellow));
+    // At the edges as well: not darker, which is how multiplied colors look.
+    for pixel in drawn[0].2.as_chunks::<4>().0.iter().filter(|p| p[3] > 16) {
+        assert!(pixel[2] > 0xc0, "{pixel:?}");
+    }
+}
+
+// 008, story 1: notifications.
+
+#[gpui_kit::test]
+fn what_fails_behind_the_window_is_notified(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click_tray(Click::Show);
+    app.start("Audit");
+    app.answer(Err(refused()));
+    app.later(Duration::from_secs(2));
+    assert_eq!(app.notified().0, 0, "the window is in front");
+    VisualTestContext::from_window(app.window, app.cx).deactivate_window();
+    app.start("Audit");
+    app.answer(Err(refused()));
+    app.later(Duration::from_secs(2));
+    let (count, title, text) = app.notified();
+    assert_eq!((count, &*title), (1, "Billing: access denied"));
+    assert!(text.starts_with("AWS refused the role"));
+
+    // Taken back when it works.
+    app.start("Audit");
+    app.answer(Ok(()));
+    assert!(app.cx.delivered_system_notifications().is_empty());
+}
+
+#[gpui_kit::test]
+fn failures_of_one_integration_are_one_notification(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.close();
+    for role in ["ReadOnly", "Audit"] {
+        app.toggle_in_tray(role);
+        app.answer(Err(refused()));
+    }
+    let user = app.named("CI User").0.id();
+    app.click_tray(Click::Toggle(user));
+    assert_eq!(app.notified().0, 0, "collected first");
+    app.later(Duration::from_secs(2));
+    let shown = app.cx.delivered_system_notifications();
+    let mut shown: Vec<_> = shown
+        .iter()
+        .map(|n| format!("{}. {}", n.title, n.body))
+        .collect();
+    shown.sort();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(shown[0].starts_with("CI User: no access keys. "));
+    assert_eq!(
+        shown[1],
+        "Example Corp: 2 sessions need you. Shop and Billing"
+    );
+    assert!(!app.is_open());
+
+    let tag = format!("login-{}", app.integration_id().number());
+    app.respond(&tag, None);
+    assert!(app.is_open());
+    assert_eq!(app.messages(), 3);
+}
+
+#[gpui_kit::test]
+fn the_network_is_notified_and_taken_back(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.start("Admin");
+    app.answer(Ok(()));
+    app.close();
+    app.wait(Duration::from_secs(50 * 60 - 60));
+    let gone = paguri_aws::Error::NoNetwork.into();
+    app.renewals_fail(Duration::from_secs(180), &gone);
+    let (count, title, text) = app.notified();
+    assert_eq!((count, &*title), (1, "No connection to AWS"));
+    assert!(text.starts_with("Active sessions work until "));
+    assert!(!app.is_open());
+    app.click_tray(Click::Show);
+    assert_eq!(app.messages(), 1);
+    app.close();
+    app.click_tray(Click::Show);
+    assert_eq!(app.messages(), 1, "it is still true");
+    app.wait(Duration::from_secs(30));
+    app.answer(Ok(()));
+    app.closed();
+    assert_eq!(app.messages(), 0);
+    assert!(app.cx.delivered_system_notifications().is_empty());
+}
+
 // 012, story 3: another role.
 
 #[gpui_kit::test]
@@ -1783,7 +2324,7 @@ impl Harness<'_> {
     }
 
     fn named(&mut self, alias: &str) -> (Session, State) {
-        self.view.read_with(self.cx, |v, _| {
+        self.background.read_with(self.cx, |v, _| {
             let mut sessions = v.snapshot.as_ref().unwrap().sessions.iter();
             sessions
                 .find(|(s, _)| s.alias == alias)

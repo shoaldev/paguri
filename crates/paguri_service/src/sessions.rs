@@ -1,28 +1,33 @@
 //! Start, renew, stop and try again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use paguri_core::address::AddressId;
 use paguri_core::aws_files::{self, Agreement, Put, Renewed};
 use paguri_core::integration::IntegrationId;
-use paguri_core::keys::{Keys, pause_after, renew_at};
+use paguri_core::keys::{Keys, pause_after, pause_offline, renew_at};
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Session, SessionId, SessionKind, State};
 use paguri_core::workspace::{Store, Workspace};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::addresses::Addresses;
 use crate::codes::Codes;
 use crate::integrations::{self, Integrations, Task};
+use crate::outage::Outage;
 use crate::{About, Command, Config, Error, Event, KeysFuture, Kind, Snapshot};
 
 /// Timers stand still while the computer sleeps, so the clock is looked at instead.
 const LOOK_AT_THE_CLOCK: Duration = Duration::from_secs(10);
 /// How long a renewal that began after the keys ended, as after a sleep, may take.
 const LATE_RENEWAL: Duration = Duration::from_secs(60);
+/// Between two looks: more is a sleep, or somebody set the clock.
+const JUMP: Duration = Duration::from_secs(60);
+/// How long after waking a failure that may pass stops no session: the network needs a moment.
+const AFTER_WAKING: Duration = Duration::from_secs(60);
 
 pub struct Runner {
     pub(crate) config: Config,
@@ -40,6 +45,12 @@ pub struct Runner {
     pub(crate) codes: Codes,
     /// Of what is in the form.
     pub(crate) test: Option<Asked>,
+    pub(crate) outage: Outage,
+    /// For want of a login or a code. Some may be deleted.
+    pub(crate) stopped: HashSet<SessionId>,
+    /// When the clock was looked at.
+    last_look: SystemTime,
+    woke_at: Option<Instant>,
     last_request: u64,
     published: Option<Snapshot>,
 }
@@ -93,11 +104,22 @@ pub(crate) enum Run {
     Active(Active),
 }
 
+impl Run {
+    pub(crate) fn ends_at(&self) -> Option<SystemTime> {
+        match self {
+            Self::Active(active) => Some(active.ends_at),
+            Self::Pending { .. } => None,
+        }
+    }
+}
+
 pub(crate) struct Active {
     profile: ProfileName,
     ends_at: SystemTime,
     renew_at: SystemTime,
     failures: u32,
+    /// Of the last try.
+    failure: Option<Error>,
     renewal: Option<Renewal>,
 }
 
@@ -127,8 +149,15 @@ impl Active {
             ends_at: keys.ends_at(),
             renew_at: renew_at(now, keys.ends_at()),
             failures: 0,
+            failure: None,
             renewal: None,
         }
+    }
+
+    fn is_offline(&self) -> bool {
+        self.failure
+            .as_ref()
+            .is_some_and(|e| e.kind() == Kind::NoNetwork)
     }
 }
 
@@ -140,6 +169,7 @@ impl Runner {
         left: Vec<paguri_core::Error>,
     ) -> Self {
         let (answer, answers) = mpsc::unbounded_channel();
+        let last_look = (config.now)();
         Self {
             config,
             store,
@@ -153,6 +183,10 @@ impl Runner {
             addresses: Addresses::default(),
             codes: Codes::default(),
             test: None,
+            outage: Outage::default(),
+            stopped: HashSet::new(),
+            last_look,
+            woke_at: None,
             last_request: 0,
             published: None,
         }
@@ -171,12 +205,16 @@ impl Runner {
                 },
                 Some(answer) = self.answers.recv() => self.answered(answer),
                 _ = clock.tick() => {
+                    self.look_for_a_jump();
                     self.look_at_the_clock();
+                    self.look_at_the_outage();
                     self.look_at_the_logins();
                 }
             }
             self.publish();
         }
+        // A second copy of Paguri gets no answer any more, and waits for the end of this one.
+        self.commands.close();
         let sessions: Vec<_> = self.runs.keys().copied().collect();
         for session in sessions {
             self.stop(session);
@@ -261,6 +299,13 @@ impl Runner {
             }
             Command::Start { session, agreement } => self.start(session, agreement),
             Command::Stop(session) => self.stop(session),
+            Command::Woke => {
+                // The clock may have told already.
+                if self.woke_at.is_none_or(|t| t.elapsed() > LOOK_AT_THE_CLOCK) {
+                    self.woke();
+                    self.look_at_the_clock();
+                }
+            }
             Command::Listen(listener) => {
                 let _ = listener.send(Event::Changed(self.snapshot()));
                 self.listeners.push(listener);
@@ -268,6 +313,7 @@ impl Runner {
                     self.fail(About::Nothing, error);
                 }
             }
+            Command::Show => self.send(Event::Show),
             Command::ShutDown => {}
         }
     }
@@ -529,6 +575,7 @@ impl Runner {
             }
             Err(error) => return self.fail(About::Session(id), error),
         };
+        self.network_is_back();
         if let Some(Place::Address(address)) = place {
             self.login_works(address);
         }
@@ -564,6 +611,7 @@ impl Runner {
                 profile: profile.clone(),
             });
         }
+        self.stopped.remove(&id);
         let active = Active::new(profile, now, &keys);
         self.runs.insert(id, Run::Active(active));
     }
@@ -574,6 +622,16 @@ impl Runner {
         };
         active.renewal = None;
         let now = (self.config.now)();
+        match &keys {
+            Err(error) if error.kind() == Kind::NoNetwork => self.outage.found(),
+            // Says nothing about the network.
+            Err(Error::KeychainUnavailable | Error::NoBrowser | Error::LoginWindowOpen) => {}
+            _ => self.network_is_back(),
+        }
+        let just_woke = self.just_woke();
+        let Some(Run::Active(active)) = self.runs.get_mut(&id) else {
+            return;
+        };
         let workspace = self.store.workspace();
         let session = workspace.session(id);
         let place = session.and_then(|s| Place::of(workspace, s));
@@ -614,8 +672,12 @@ impl Runner {
             Err(error) => error,
         };
         active.failures += 1;
-        active.renew_at = now + pause_after(active.failures);
-        let (failures, ended) = (active.failures, now >= active.ends_at);
+        active.failure = Some(failure.clone());
+        let offline = active.is_offline();
+        let pause = if offline { pause_offline } else { pause_after };
+        active.renew_at = now + pause(active.failures);
+        let failures = active.failures;
+        let ended = now >= active.ends_at && !offline && !just_woke;
         if let Some(Place::User(user)) = place
             && failure == Error::CodeNeeded
         {
@@ -631,10 +693,10 @@ impl Runner {
             && failure == Error::LoginNotFinished
         {
             // Once can be the network; the page is not looked at.
-            if failures > 1 || ended {
+            if (failures > 1 || ended) && !just_woke {
                 self.login_needed(address);
             }
-        } else if failures == 1 {
+        } else if failures == 1 && !offline {
             self.fail(About::Session(id), failure);
         }
         if ended {
@@ -642,8 +704,58 @@ impl Runner {
         }
     }
 
+    /// Timers stand still during a sleep, or run on, but the clock always shows it.
+    fn look_for_a_jump(&mut self) {
+        let now = (self.config.now)();
+        let ahead = now.duration_since(self.last_look);
+        match ahead {
+            Ok(time) if time < LOOK_AT_THE_CLOCK + JUMP => {}
+            Err(back) if back.duration() < JUMP => {}
+            Ok(_) => return self.woke(),
+            Err(_) => {
+                self.woke();
+                // By the new clock the time to renew can be hours away.
+                for run in self.runs.values_mut() {
+                    if let Run::Active(active) = run {
+                        active.renew_at = now;
+                    }
+                }
+            }
+        }
+        self.last_look = now;
+    }
+
+    /// What failed or began before says nothing about now.
+    fn woke(&mut self) {
+        let now = (self.config.now)();
+        self.last_look = now;
+        self.woke_at = Some(Instant::now());
+        self.outage.woke();
+        for run in self.runs.values_mut() {
+            if let Run::Active(active) = run
+                && (active.failures > 0 || active.renewal.is_some())
+            {
+                active.failures = 0;
+                active.failure = None;
+                active.renewal = None;
+                active.renew_at = now;
+            }
+        }
+    }
+
+    fn just_woke(&self) -> bool {
+        self.woke_at.is_some_and(|t| t.elapsed() < AFTER_WAKING)
+    }
+
     fn look_at_the_clock(&mut self) {
         let now = (self.config.now)();
+        let just_woke = self.just_woke();
+        // The minute is over: whoever failed in it has one more try.
+        let last_try = !just_woke
+            && self
+                .woke_at
+                .take_if(|t| t.elapsed() >= AFTER_WAKING)
+                .is_some();
         let ids: Vec<_> = self.runs.keys().copied().collect();
         for id in ids {
             let Some(Run::Active(active)) = self.runs.get(&id) else {
@@ -651,12 +763,18 @@ impl Runner {
             };
             let over = match &active.renewal {
                 Some(renewal) => now >= renewal.give_up_at,
-                // Without a failure the computer slept past the end: one try is left.
-                None => now >= active.ends_at && active.failures > 0,
+                // Without a failure the computer slept past the end: one try is left. Without a
+                // network the session goes on, however long that takes (008, research R6).
+                None => {
+                    let failed = active.failures > 0 && !active.is_offline();
+                    now >= active.ends_at && failed && !just_woke && !last_try
+                }
             };
             if over {
                 self.keys_ended(id);
-            } else if active.renewal.is_none() && now >= active.renew_at {
+            } else if active.renewal.is_none()
+                && (now >= active.renew_at || last_try && active.failures > 0)
+            {
                 let give_up_at = active.ends_at.max(now + LATE_RENEWAL);
                 self.renew(id, give_up_at);
             }
@@ -679,7 +797,11 @@ impl Runner {
     /// Not said of a session for which the person was asked to log in.
     fn keys_ended(&mut self, id: SessionId) {
         let session = self.store.workspace().session(id);
-        match session.and_then(|s| self.place(s)) {
+        let place = session.and_then(|s| self.place(s));
+        if place.as_ref().is_some_and(|p| self.wants_the_person(p)) {
+            self.stopped.insert(id);
+        }
+        match place {
             Some(Place::Address(address)) if self.addresses.is_needed(address) => {
                 self.stop(id);
                 self.remember_stopped(address, id);
@@ -688,11 +810,17 @@ impl Runner {
         }
     }
 
-    pub(crate) fn ends_at(&self, id: SessionId) -> Option<SystemTime> {
-        match self.runs.get(&id)? {
-            Run::Active(active) => Some(active.ends_at),
-            Run::Pending { .. } => None,
+    /// A login or a code is needed, so far as Paguri knows.
+    fn wants_the_person(&self, place: &Place) -> bool {
+        match place {
+            Place::Integration(id) => !self.integrations.has_login(*id),
+            Place::Address(id) => self.addresses.is_needed(*id),
+            Place::User(id) => self.codes.is_needed(*id),
         }
+    }
+
+    pub(crate) fn ends_at(&self, id: SessionId) -> Option<SystemTime> {
+        self.runs.get(&id)?.ends_at()
     }
 
     /// There is a login again.
@@ -747,7 +875,16 @@ impl Runner {
             Some(Run::Active(_)) => State::Active,
         };
         let sessions = workspace.sessions().iter();
+        let stopped = sessions.clone().filter(|s| self.stopped.contains(&s.id()));
+        let mut concerned = sessions
+            .clone()
+            .filter(|s| self.stopped.contains(&s.id()) || state(s) == State::Active);
         Snapshot {
+            needs_login: concerned.any(|s| {
+                let place = self.place(s);
+                place.is_some_and(|p| self.wants_the_person(&p))
+            }),
+            stopped: stopped.map(Session::id).collect(),
             addresses: self.address_links(),
             window: self.integrations.window(),
             integrations: self.links(),

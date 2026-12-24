@@ -102,3 +102,24 @@ async fn keys_that_cannot_be_used_are_no_keys() {
     let (none, _) = ask(|| Answer::Ok("<AssumeRoleWithSAMLResponse/>".into())).await;
     assert!(matches!(none.unwrap_err(), Error::Unexpected(_)));
 }
+
+#[tokio::test(start_paused = true)]
+async fn is_reachable_whatever_it_answers() {
+    let client = |answer: fn() -> Answer| {
+        Client::stand_in("ap-southeast-1", move |request| {
+            assert!(request.url.contains("sts.ap-southeast-1."));
+            assert!(!request.body.contains("SAMLAssertion"), "{request:?}");
+            async move { answer() }
+        })
+    };
+    let refused = client(|| Answer::Error(400, "ValidationError", "HIDDEN".into()));
+    assert!(refused.reachable().await);
+    let busy = client(|| Answer::Error(503, "ServiceUnavailable", String::new()));
+    assert!(busy.reachable().await);
+    assert!(!client(|| Answer::NoConnection).reachable().await);
+
+    let silent = Client::stand_in("ap-southeast-1", |_| std::future::pending());
+    let before = tokio::time::Instant::now();
+    assert!(!silent.reachable().await);
+    assert!(before.elapsed() <= Duration::from_secs(6));
+}

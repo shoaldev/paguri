@@ -19,28 +19,35 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     WindowBounds, actions, div, px,
 };
-use paguri_core::address::{Address, AddressId};
+use paguri_core::address::AddressId;
 use paguri_core::integration::{Integration, IntegrationId};
 use paguri_core::layout::{Layout, Mode, Place};
 use paguri_core::list::{self, Column, Section, Sort};
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{Assumer, Session, SessionId, SessionKind, State, role_name};
-use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Snapshot, Waiting};
+use paguri_core::session::{Assumer, Session, SessionId, SessionKind, State};
+use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Snapshot};
 
 use crate::assets::{Icon, mark};
 use crate::change::Change;
 use crate::integration_form::Form;
-use crate::messages::StartsFrom;
+use crate::messages::{self, Message, StartsFrom};
 use crate::mfa_code::MfaCode;
 use crate::session_form::SessionForm;
 use crate::table::{self, Sessions};
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{button, on_click, quiet_button};
-use crate::{messages, notifications};
 
 actions!(
     paguri,
-    [FocusSearch, ClearSearch, FirstRow, Toggle, OpenMenu, Quit]
+    [
+        FocusSearch,
+        ClearSearch,
+        FirstRow,
+        Toggle,
+        OpenMenu,
+        CloseWindow,
+        Quit
+    ]
 );
 
 const SAVE_AFTER: Duration = Duration::from_millis(500);
@@ -85,6 +92,39 @@ pub fn pin_name(session: &Session) -> &'static str {
     } else {
         "Pin Session"
     }
+}
+
+/// Starts what is inactive and stops the rest.
+pub fn toggle(snapshot: &Snapshot, id: SessionId) -> Option<Command> {
+    let (_, state) = snapshot.sessions.iter().find(|(s, _)| s.id() == id)?;
+    Some(match state {
+        State::Inactive => Command::Start {
+            session: id,
+            agreement: None,
+        },
+        State::Pending | State::Active => Command::Stop(id),
+    })
+}
+
+pub fn sync_all(snapshot: &Snapshot) -> impl Iterator<Item = Command> {
+    let integrations = snapshot.integrations.iter();
+    integrations.map(|(integration, _)| Command::Sync(integration.id()))
+}
+
+/// What the button of a message or a notification offers. By the number of an integration, an
+/// address or an IAM User, which are never the same.
+pub fn log_in(snapshot: &Snapshot, number: u64) -> Option<Command> {
+    let mut addresses = snapshot.addresses.iter().map(|(a, _)| a.id());
+    if let Some(id) = addresses.find(|id| id.number() == number) {
+        return Some(Command::LogInToAddress(id));
+    }
+    let mut integrations = snapshot.integrations.iter().map(|(i, _)| i.id());
+    if let Some(id) = integrations.find(|id| id.number() == number) {
+        return Some(Command::LogIn(id));
+    }
+    let mut sessions = snapshot.sessions.iter().map(|(s, _)| s.id());
+    let user = sessions.find(|id| id.number() == number);
+    user.map(Command::EnterCode)
 }
 
 /// The button that agrees to a question.
@@ -147,19 +187,6 @@ impl MainWindow {
             view: cx.weak_entity(),
         };
         let table = cx.new(|cx| table::state(sessions, window, cx));
-        if let Ok(commands) = &commands {
-            let mut events = commands.listen();
-            cx.spawn_in(window, async move |this, cx| {
-                while let Some(event) = events.recv().await {
-                    let heard = this.update_in(cx, |this, window, cx| this.hear(event, window, cx));
-                    if heard.is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
-        notifications::listen(cx.weak_entity(), window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let subscriptions = [
@@ -209,28 +236,23 @@ impl MainWindow {
         }
     }
 
-    fn hear(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        let now = |id| {
-            self.session(id)
-                .map(|(s, state)| (s.alias.as_str(), *state))
-        };
-        let alias = |id| {
-            self.integration_of(id)
-                .map_or("", |(i, _)| i.alias.as_str())
-        };
-        let (message, about) = match event {
+    /// `message`: what is said about it, and the number of what it is about.
+    pub(crate) fn hear(
+        &mut self,
+        event: Event,
+        message: Option<(Message, u64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
             Event::Changed(snapshot) => {
-                let old = self.snapshot.replace(snapshot);
-                if let Some(old) = old {
-                    self.forget_the_end(old.login, window, cx);
-                    self.forget_the_need(&old.addresses, window, cx);
-                }
+                self.snapshot = Some(snapshot);
                 self.follow_session_form(window, cx);
                 self.follow_login(window, cx);
                 self.follow_login_window(window, cx);
                 self.follow_code(window, cx);
                 self.follow_change(window, cx);
-                return self.refresh(cx);
+                self.refresh(cx);
             }
             Event::Failed {
                 about: About::NewIntegration,
@@ -239,7 +261,6 @@ impl MainWindow {
                 if let Some((_, form)) = &self.form {
                     form.update(cx, |form, cx| form.failed(&error, cx));
                 }
-                return;
             }
             Event::Failed {
                 about: About::SessionForm,
@@ -248,91 +269,13 @@ impl MainWindow {
                 if let Some((_, form)) = &self.session_form {
                     form.update(cx, |form, cx| form.failed(&error, cx));
                 }
-                return;
-            }
-            Event::Failed {
-                about: About::Address(id),
-                error,
-            } => (messages::failed(None, None, false, &error), id.number()),
-            Event::Failed {
-                about: About::Integration(id, step),
-                error,
-            } => {
-                let message = messages::integration_failed(alias(id), step, &error);
-                (message, id.number())
-            }
-            Event::Failed { about, error } => {
-                let session = match about {
-                    About::Session(id) => Some(id),
-                    _ => None,
-                };
-                let now = session.and_then(now);
-                let renewing = now.is_some_and(|(_, state)| state == State::Active);
-                let of_session = session.and_then(|id| self.session(id));
-                let assumer = of_session.and_then(|(s, _)| s.assumer());
-                let assumer = assumer.map(|a| self.starts_from(a));
-                let alias = now.map(|(alias, _)| alias);
-                let message = messages::failed(alias, assumer.as_ref(), renewing, &error);
-                (message, session.map_or(0, SessionId::number))
             }
             Event::AskToReplace {
                 session,
                 profile,
                 question,
-            } => return self.ask_to_replace(session, &profile, question, window, cx),
-            Event::LoginEnds {
-                integration: id,
-                ends_at,
-                active,
-            } => {
-                let time = messages::local_time(ends_at);
-                notifications::login_ends(id, alias(id), &time, active, cx);
-                (
-                    messages::login_ends(id, alias(id), &time, active),
-                    id.number(),
-                )
-            }
-            Event::LoginEnded {
-                integration: id,
-                stopped,
-            } => {
-                let names = stopped.iter().filter_map(|id| now(*id));
-                let names: Vec<_> = names.map(|(alias, _)| alias).collect();
-                notifications::login_ended(id, alias(id), &names, cx);
-                (
-                    messages::login_ended(id, alias(id), stopped.len()),
-                    id.number(),
-                )
-            }
-            Event::LoginNeeded {
-                address,
-                ends_at,
-                sessions,
-            } => {
-                let names = sessions.iter().filter_map(|id| now(*id));
-                let names: Vec<_> = names.map(|(alias, _)| alias).collect();
-                let message = messages::login_needed(address, &names, ends_at);
-                notifications::login_needed(address, &message, cx);
-                (message, address.number())
-            }
-            Event::CodeNeeded {
-                session,
-                ends_at,
-                sessions,
-            } => {
-                let names = sessions.iter().filter_map(|id| now(*id));
-                let names: Vec<_> = names.map(|(alias, _)| alias).collect();
-                let user = now(session).map_or("", |(alias, _)| alias);
-                let message = messages::code_needed(session, user, &names, ends_at);
-                notifications::code_needed(session, &message, cx);
-                (message, session.number())
-            }
-            Event::CodeAccepted(id) => {
-                messages::take_back(id.number(), window, cx);
-                notifications::take_back(id.number(), cx);
-                return;
-            }
-            Event::Saved(id) => return self.session_saved(id, window, cx),
+            } => self.ask_to_replace(session, &profile, question, window, cx),
+            Event::Saved(id) => self.session_saved(id, window, cx),
             Event::Tested { session, result } => {
                 if let Some((_, form)) = &self.session_form {
                     let assumer = form.read(cx).assumer(cx).map(|a| self.starts_from(&a));
@@ -340,62 +283,22 @@ impl MainWindow {
                         f.tested(session, &result, assumer.as_ref(), cx);
                     });
                 }
-                return;
             }
             Event::ChooseRole { session, roles } => {
-                return self.choose_role(session, roles, window, cx);
+                self.choose_role(session, roles, window, cx);
             }
-            Event::NoRoles(id) => (messages::no_roles(alias(id)), id.number()),
-            Event::StoppedByAnother {
-                stopped,
-                by,
-                profile,
-            } => {
-                let (Some((old, _)), Some((new, _))) = (self.session(stopped), self.session(by))
-                else {
-                    return;
-                };
-                (
-                    messages::stopped_by_another(old, new, &profile),
-                    stopped.number(),
-                )
+            _ => {
+                if let Some((message, about)) = message {
+                    messages::show(message, about, cx.weak_entity(), window, cx);
+                }
             }
-        };
-        let view = cx.weak_entity();
-        messages::show(message, about, view, window, cx);
-    }
-
-    /// A login that worked takes away what was said about the one before.
-    fn forget_the_end(&self, old: Option<Waiting>, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.snapshot.as_ref().and_then(|s| s.login.as_ref());
-        let Some(id) = old.and_then(|l| l.integration) else {
-            return;
-        };
-        // After one that failed or was cancelled the integration has nothing more to do.
-        let works = self
-            .integration_of(id)
-            .is_some_and(|(_, link)| *link == Link::Busy);
-        if works && now.and_then(|l| l.integration) != Some(id) {
-            messages::take_back(id.number(), window, cx);
-            notifications::take_back(id.number(), cx);
         }
     }
 
-    /// The same for the pages of companies.
-    fn forget_the_need(
-        &self,
-        old: &[(Address, Link)],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let addresses = self.snapshot.iter().flat_map(|s| &s.addresses);
-        for (address, _) in addresses.filter(|(a, _)| a.logged_in()) {
-            let id = address.id();
-            if old.iter().any(|(a, _)| a.id() == id && !a.logged_in()) {
-                messages::take_back(id.number(), window, cx);
-                notifications::take_back(id.number(), cx);
-            }
-        }
+    /// The window goes. What it holds may hold the window.
+    pub(crate) fn let_go(&mut self) {
+        self.save();
+        self.mfa_code = None;
     }
 
     /// Decides the rows again and looks up the selected one. A session that is no longer shown is
@@ -472,28 +375,8 @@ impl MainWindow {
 
     /// Its session may be away until the next login.
     pub(crate) fn starts_from(&self, assumer: &Assumer) -> StartsFrom {
-        let mut sessions = self.snapshot.iter().flat_map(|s| &s.sessions);
-        if let Some((s, _)) = sessions.find(|(s, _)| Assumer::of(s).as_ref() == Some(assumer)) {
-            return StartsFrom {
-                name: s.alias.clone(),
-                has_device: matches!(
-                    &s.kind,
-                    SessionKind::IamUser {
-                        mfa_device: Some(_)
-                    }
-                ),
-            };
-        }
-        let name = match assumer {
-            Assumer::Role {
-                account_id, role, ..
-            } => format!("{} in {account_id}", role_name(role)),
-            Assumer::Session(_) => "The session it starts from".into(),
-        };
-        StartsFrom {
-            name,
-            has_device: false,
-        }
+        let sessions = self.snapshot.as_ref().map_or(&[][..], |s| &s.sessions);
+        messages::starts_from(sessions, assumer)
     }
 
     pub(crate) fn selected_session(&self) -> Option<(&Session, State)> {
@@ -515,27 +398,15 @@ impl MainWindow {
     }
 
     pub(crate) fn sync_all(&self) {
-        let integrations = self.snapshot.iter().flat_map(|s| &s.integrations);
-        for (integration, _) in integrations {
-            self.send(Command::Sync(integration.id()));
-        }
+        self.snapshot
+            .iter()
+            .flat_map(sync_all)
+            .for_each(|c| self.send(c));
     }
 
-    /// What the button of a message offers. By the number of an integration, an address or an IAM
-    /// User, which are never the same.
     pub(crate) fn log_in(&self, number: u64) {
-        let mut addresses = self.snapshot.iter().flat_map(|s| &s.addresses);
-        if let Some((address, _)) = addresses.find(|(a, _)| a.id().number() == number) {
-            return self.send(Command::LogInToAddress(address.id()));
-        }
-        let mut all = self.snapshot.iter().flat_map(|s| &s.integrations);
-        if let Some((integration, _)) = all.find(|(i, _)| i.id().number() == number) {
-            return self.send(Command::LogIn(integration.id()));
-        }
-        let mut sessions = self.snapshot.iter().flat_map(|s| &s.sessions);
-        if let Some((user, _)) = sessions.find(|(s, _)| s.id().number() == number) {
-            self.send(Command::EnterCode(user.id()));
-        }
+        let command = self.snapshot.as_ref().and_then(|s| log_in(s, number));
+        command.into_iter().for_each(|c| self.send(c));
     }
 
     pub(crate) fn send(&self, command: Command) {
@@ -545,16 +416,8 @@ impl MainWindow {
     }
 
     pub(crate) fn toggle(&self, id: SessionId) {
-        let Some((_, state)) = self.session(id) else {
-            return;
-        };
-        self.send(match state {
-            State::Inactive => Command::Start {
-                session: id,
-                agreement: None,
-            },
-            State::Pending | State::Active => Command::Stop(id),
-        });
+        let command = self.snapshot.as_ref().and_then(|s| toggle(s, id));
+        command.into_iter().for_each(|c| self.send(c));
     }
 
     fn toggle_selected(&self) {
@@ -725,7 +588,7 @@ impl MainWindow {
     }
 
     /// Nothing is lost that a message would be worth when this fails.
-    fn save(&self) {
+    pub(crate) fn save(&self) {
         let _ = self.layout.save(&self.folder);
     }
 

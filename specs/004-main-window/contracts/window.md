@@ -61,7 +61,6 @@ after 5 seconds. *Renewing* means that the session was active in the last snapsh
 | not signed in | warning | login ended | Log in to the integration again, then start the session. |
 | access denied | error | access denied | AWS refused the role. It may have been removed; sync to update the list. |
 | no network, starting | error | no connection to AWS | Check the network and the proxy, then start the session again. |
-| no network, renewing | warning | no connection to AWS | The session works until its keys end. Paguri keeps trying. |
 | slowed down, starting | error | AWS is busy | Start the session again in a moment. |
 | slowed down, renewing | warning | AWS is busy | The session works until its keys end. Paguri keeps trying. |
 | keychain unavailable | error | system vault is locked | Unlock the keychain to use your sessions. |

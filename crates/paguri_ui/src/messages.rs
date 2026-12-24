@@ -14,8 +14,8 @@ use paguri_core::address::AddressId;
 use paguri_core::integration::IntegrationId;
 use paguri_core::list::Column;
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{Session, SessionId};
-use paguri_service::{AwsError as Aws, Error, Kind, Passed, Step};
+use paguri_core::session::{Assumer, Session, SessionId, SessionKind, State, role_name};
+use paguri_service::{About, AwsError as Aws, Error, Event, Kind, Passed, Snapshot, Step};
 
 use crate::assets::{Icon, icon};
 use crate::theme::{self, TextSize as _, color};
@@ -91,6 +91,118 @@ pub fn local_time(time: SystemTime) -> String {
     zoned.map_or_else(|_| "--:--".into(), |t| t.strftime("%H:%M").to_string())
 }
 
+/// Its session may be away until the next login.
+pub fn starts_from(sessions: &[(Session, State)], assumer: &Assumer) -> StartsFrom {
+    let mut sessions = sessions.iter();
+    if let Some((s, _)) = sessions.find(|(s, _)| Assumer::of(s).as_ref() == Some(assumer)) {
+        return StartsFrom {
+            name: s.alias.clone(),
+            has_device: matches!(
+                &s.kind,
+                SessionKind::IamUser {
+                    mfa_device: Some(_)
+                }
+            ),
+        };
+    }
+    let name = match assumer {
+        Assumer::Role {
+            account_id, role, ..
+        } => format!("{} in {account_id}", role_name(role)),
+        Assumer::Session(_) => "The session it starts from".into(),
+    };
+    StartsFrom {
+        name,
+        has_device: false,
+    }
+}
+
+/// What is said about an event, and the number of what it is about: a session, an integration or an
+/// address, which are never the same, `NETWORK`, or 0. None if the window shows something else.
+pub fn about(event: &Event, snapshot: &Snapshot) -> Option<(Message, u64)> {
+    let session = |id: SessionId| snapshot.sessions.iter().find(|(s, _)| s.id() == id);
+    let name = |id| session(id).map(|(s, _)| s.alias.as_str());
+    let named = |ids: &[SessionId]| ids.iter().filter_map(|id| name(*id)).collect::<Vec<_>>();
+    let alias = |id| {
+        let mut integrations = snapshot.integrations.iter();
+        let found = integrations.find(|(i, _)| i.id() == id);
+        found.map_or("", |(i, _)| i.alias.as_str())
+    };
+    Some(match event {
+        Event::Failed {
+            about: About::NewIntegration,
+            ..
+        } => return None,
+        Event::Failed {
+            about: About::Address(id),
+            error,
+        } => (failed(None, None, false, error), id.number()),
+        Event::Failed {
+            about: About::Integration(id, step),
+            error,
+        } => (integration_failed(alias(*id), *step, error), id.number()),
+        Event::Failed {
+            about: About::Session(id),
+            error,
+        } => {
+            let found = session(*id);
+            let renewing = found.is_some_and(|(_, state)| *state == State::Active);
+            let assumer = found.and_then(|(s, _)| s.assumer());
+            let assumer = assumer.map(|a| starts_from(&snapshot.sessions, a));
+            let message = failed(name(*id), assumer.as_ref(), renewing, error);
+            (message, id.number())
+        }
+        Event::Failed {
+            about: About::Nothing | About::SessionForm,
+            error,
+        } => (failed(None, None, false, error), 0),
+        Event::NoNetwork { ends_at } => (no_network(*ends_at, SystemTime::now()), NETWORK),
+        Event::LoginEnds {
+            integration: id,
+            ends_at,
+            active,
+        } => {
+            let message = login_ends(*id, alias(*id), &local_time(*ends_at), *active);
+            (message, id.number())
+        }
+        Event::LoginEnded {
+            integration: id,
+            stopped,
+        } => (login_ended(*id, alias(*id), stopped.len()), id.number()),
+        Event::LoginNeeded {
+            address: id,
+            ends_at,
+            sessions,
+        } => (login_needed(*id, &named(sessions), *ends_at), id.number()),
+        Event::CodeNeeded {
+            session: id,
+            ends_at,
+            sessions,
+        } => {
+            let user = name(*id).unwrap_or_default();
+            let message = code_needed(*id, user, &named(sessions), *ends_at);
+            (message, id.number())
+        }
+        Event::NoRoles(id) => (no_roles(alias(*id)), id.number()),
+        Event::StoppedByAnother {
+            stopped,
+            by,
+            profile,
+        } => {
+            let ((old, _), (new, _)) = (session(*stopped)?, session(*by)?);
+            (stopped_by_another(old, new, profile), stopped.number())
+        }
+        Event::Changed(_)
+        | Event::Show
+        | Event::NetworkBack
+        | Event::AskToReplace { .. }
+        | Event::CodeAccepted(_)
+        | Event::Saved(_)
+        | Event::Tested { .. }
+        | Event::ChooseRole { .. } => return None,
+    })
+}
+
 pub fn login_ends(id: IntegrationId, alias: &str, time: &str, active: usize) -> Message {
     let title = titled(Some(alias), &format!("login ends at {time}"));
     let text = format!("{} will stop.", sessions(active, "active "));
@@ -120,6 +232,35 @@ pub fn code_needed(id: SessionId, user: &str, active: &[&str], ends_at: SystemTi
     let text = format!("{} {work} until {}.", names(active), local_time(ends_at));
     let title = format!("{user} needs a new MFA code");
     Message::new(Level::Warning, title, text).offering(ENTER_CODE, id.number())
+}
+
+/// The number that a message about the network has; no session or integration has it.
+pub const NETWORK: u64 = u64::MAX;
+
+/// The same for the missing tray.
+pub const NO_TRAY: u64 = u64::MAX - 1;
+
+/// Said once ever.
+pub fn no_tray() -> Message {
+    let text = "Closing the window minimizes it, and Paguri runs on. On GNOME an extension for \
+                AppIndicator shows the icon.";
+    let title = "No tray on this desktop".into();
+    let mut message = Message::new(Level::Information, title, text);
+    message.stays = true;
+    message
+}
+
+/// Until the network is back. `ends_at`: of the first keys.
+pub fn no_network(ends_at: SystemTime, now: SystemTime) -> Message {
+    let text = if now < ends_at {
+        let time = local_time(ends_at);
+        format!("Active sessions work until {time}. Paguri keeps trying.")
+    } else {
+        "The keys of your sessions ended. Paguri gets new ones when the network is back.".into()
+    };
+    let mut message = Message::new(Level::Warning, "No connection to AWS".into(), text);
+    message.stays = true;
+    message
 }
 
 /// What a test in the form of a session said. `alias`: of that session.
@@ -213,7 +354,6 @@ pub fn failed(
         (Error::NoAccessKeys | Error::Aws(Aws::KeysRefused), Some(user)) => Some(&*user.name),
         _ => alias,
     };
-    let later = "The session works until its keys end. Paguri keeps trying.";
     let sentence = || format!("{error}.");
     let (is_error, title, text) = match (error, error.kind()) {
         (Error::KeysEnded, _) => (
@@ -267,13 +407,16 @@ pub fn failed(
             "access denied",
             "AWS refused the role. It may have been removed; sync to update the list.".into(),
         ),
-        (_, Kind::NoNetwork) if renewing => (false, "no connection to AWS", later.into()),
         (_, Kind::NoNetwork) => (
             true,
             "no connection to AWS",
             "Check the network and the proxy, then start the session again.".into(),
         ),
-        (_, Kind::SlowedDown) if renewing => (false, "AWS is busy", later.into()),
+        (_, Kind::SlowedDown) if renewing => (
+            false,
+            "AWS is busy",
+            "The session works until its keys end. Paguri keeps trying.".into(),
+        ),
         (_, Kind::SlowedDown) => (
             true,
             "AWS is busy",
@@ -368,7 +511,7 @@ pub fn card(message: &Message, below: Option<impl IntoElement>) -> Div {
 }
 
 /// At the bottom right, in place of an older one about the same thing. `about` is the number of a
-/// session or an integration, which are never the same, or 0.
+/// session or an integration, which are never the same, `NETWORK`, or 0.
 pub fn show(
     message: Message,
     about: u64,
@@ -417,7 +560,6 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use paguri_core::Error as Core;
-    use paguri_core::session::SessionKind;
     use paguri_core::workspace::Workspace;
 
     fn starting(error: impl Into<Error>) -> Message {
@@ -442,12 +584,6 @@ mod tests {
                 true,
                 "no connection to AWS",
                 "Check the network",
-            ),
-            (
-                renewing(Aws::NoNetwork),
-                false,
-                "no connection to AWS",
-                "The session works until",
             ),
             (
                 starting(Aws::SlowedDown),
@@ -646,6 +782,24 @@ mod tests {
         ] {
             assert_eq!(said(assumer, result), expected);
         }
+    }
+
+    #[test]
+    fn without_a_network_it_says_how_long_the_keys_work() {
+        let now = SystemTime::now();
+        let ends_at = now + std::time::Duration::from_secs(60);
+        let message = no_network(ends_at, now);
+        assert_eq!(message.title, "No connection to AWS");
+        let time = local_time(ends_at);
+        assert_eq!(
+            message.text,
+            format!("Active sessions work until {time}. Paguri keeps trying.")
+        );
+        assert!(message.stays && message.level == Level::Warning);
+        assert_eq!(
+            no_network(now, now).text,
+            "The keys of your sessions ended. Paguri gets new ones when the network is back."
+        );
     }
 
     #[test]
