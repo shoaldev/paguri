@@ -8,7 +8,7 @@
 
 **Input**: User description: Give sessions a named profile, manage the profiles, and set the options. Tools such as sops and kustomize find the credentials by this name.
 
-**Design reference**: `../paguri-design` at `5d8fe10`. `screens/Profiles.html`, `screens/Options.html`, `screens/SessionActions.html` card 5
+**Design reference**: `../shoal-design` at `d9727a1`. `paguri/screens/Profiles.html`, `paguri/screens/Options.html`, `paguri/screens/SessionActions.html` card 5
 
 ## Clarifications
 
@@ -89,7 +89,7 @@ A person who comes from another tool lets Paguri take over a name.
 ### Functional Requirements
 
 - **FR-001**: Change, Named Profile MUST offer the existing names and a new one.
-- **FR-002**: Options MUST have the tabs General and Profiles of the design.
+- **FR-002**: Options MUST have the tabs General and Profiles of the design, beside IdP Url from 012.
 - **FR-003**: Profiles MUST list each name with its number of sessions, and allow adding, renaming and deleting, except for `default`.
 - **FR-004**: General MUST hold the default region, the way credentials are generated, the length of a web console session and the color theme. An option that a later spec adds is not shown until then.
 - **FR-005**: The Replace question MUST name the file and where the copy is kept.
@@ -105,6 +105,7 @@ A person who comes from another tool lets Paguri take over a name.
 
 ## Assumptions
 
+- The Replace question is built by 012; this spec adds nothing to it.
 - One theme, One Dark Pro, is enough for the first version.
 
 ## Out of Scope

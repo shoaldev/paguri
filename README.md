@@ -5,7 +5,7 @@ Paguri signs in to AWS and gives your tools temporary credentials: start a sessi
 Terraform, sops or kustomize can use its named profile. It works like Leapp, is written in Rust on
 [GPUI](https://github.com/zed-industries/gpui) through
 [GPUI Kit](https://github.com/longbridge/gpui-kit), and belongs to the same family as
-[Coris](https://github.com/corisdev/coris).
+[Coris](https://github.com/shoaldev/coris).
 
 **Status:** sessions and the AWS files are built (002); there is no program to run yet. The order of work is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#milestones).
@@ -14,10 +14,10 @@ The name comes from *Pagurus*, the hermit crab, which borrows a shell and moves 
 
 ## First version
 
-AWS Single Sign-On, IAM Role Chained and IAM User with MFA; named profiles; the credentials file or
+IAM Role Federated (SAML), AWS Single Sign-On, IAM Role Chained and IAM User with MFA; named profiles; the credentials file or
 `credential_process`; the web console; a tray menu. macOS, Windows and Linux.
 
-Not in it: Azure, GCP, IAM Role Federated (SAML), LocalStack, SSM sessions, plugins, team
+Not in it: Azure, GCP, LocalStack, SSM sessions, plugins, team
 workspaces, importing from Leapp, and the AWS China and GovCloud partitions.
 
 ## Working on it
@@ -34,7 +34,7 @@ cargo test --workspace
 - [CONTRIBUTING.md](CONTRIBUTING.md): commits and branches; run `git config core.hooksPath .githooks` once
 - [Constitution](.specify/memory/constitution.md): the rules every change keeps
 - [Specs](specs/): one folder per milestone, made with [Spec Kit](https://github.com/github/spec-kit)
-- Design: `corisdev/paguri-design`, as a sibling checkout
+- Design: the folder `paguri/` of `shoaldev/shoal-design`, as a sibling checkout
 
 ## License
 

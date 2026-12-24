@@ -8,7 +8,7 @@
 
 **Input**: User description: Create sessions by hand: a role assumed from another session, and an IAM user with access keys and MFA.
 
-**Design reference**: `../paguri-design` at `5d8fe10`. `screens/AddSession.html`
+**Design reference**: `../shoal-design` at `d9727a1`. `paguri/screens/AddSession.html`
 
 ## Clarifications
 
@@ -91,7 +91,7 @@ A person tests a session before relying on it, and edits it.
 
 ### Measurable Outcomes
 
-- **SC-001**: A chained role works from a Single Sign-On and from an IAM user session.
+- **SC-001**: A chained role works from a federated, a Single Sign-On and an IAM user session.
 - **SC-002**: An IAM user with MFA types one code per 12 hours, also after a restart of the app.
 - **SC-003**: No saved secret can be read in the app, its files or its logs.
 
@@ -101,5 +101,5 @@ A person tests a session before relying on it, and edits it.
 
 ## Out of Scope
 
-- IAM Role Federated.
+- IAM Role Federated (012).
 - Chains of more than one role.

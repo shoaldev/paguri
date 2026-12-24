@@ -6,9 +6,9 @@
 
 **Status**: Draft
 
-**Input**: User description: Add an AWS Single Sign-On integration, log in, and have every role as a session. The first version for daily use.
+**Input**: User description: Add an AWS Single Sign-On integration, log in, and have every role as a session.
 
-**Design reference**: `../paguri-design` at `5d8fe10`. `screens/AddIntegration.html`, `screens/SessionActions.html` card 4, `screens/States.html` cards 2 and 3
+**Design reference**: `../shoal-design` at `d9727a1`. `paguri/screens/AddIntegration.html`, `paguri/screens/SessionActions.html` card 4, `paguri/screens/States.html` cards 2 and 3
 
 ## Clarifications
 
