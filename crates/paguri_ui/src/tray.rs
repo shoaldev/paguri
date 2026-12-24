@@ -184,12 +184,11 @@ impl Tray {
             .with_menu(Box::new(menu(&shown.entries).ok()?))
             .with_tooltip(&shown.tooltip);
         let icon = icon(shown.shape, cx)?;
-        let tray = if cfg!(target_os = "macos") {
-            // Only its shape, in the color of the menu bar.
-            tray.with_icon_templated(icon)
-        } else {
-            tray.with_icon(icon)
-        };
+        // Only its shape, in the color of the menu bar.
+        #[cfg(target_os = "macos")]
+        let tray = tray.with_icon_templated(icon);
+        #[cfg(not(target_os = "macos"))]
+        let tray = tray.with_icon(icon);
         let icon = tray.build().ok()?;
         Some(Self { icon, shown })
     }
@@ -205,11 +204,10 @@ impl Tray {
         if new.shape != self.shown.shape
             && let Some(icon) = icon(new.shape, cx)
         {
-            let _ = if cfg!(target_os = "macos") {
-                self.icon.set_icon_templated(Some(icon))
-            } else {
-                self.icon.set_icon(Some(icon))
-            };
+            #[cfg(target_os = "macos")]
+            let _ = self.icon.set_icon_templated(Some(icon));
+            #[cfg(not(target_os = "macos"))]
+            let _ = self.icon.set_icon(Some(icon));
         }
         self.shown = new;
     }

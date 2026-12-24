@@ -895,7 +895,8 @@ async fn a_deleted_session_stops_first() {
     let session = app.add("a", "p").await;
     app.activate(session, 1).await;
     app.send(Command::DeleteSession(session));
-    assert!(app.settle().await.sessions.is_empty());
+    // The keychain works on another thread, however long that takes.
+    app.snapshot(|s| s.sessions.is_empty()).await;
     assert_eq!(app.credentials(), "");
 }
 
