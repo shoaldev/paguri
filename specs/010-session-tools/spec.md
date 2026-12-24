@@ -8,7 +8,7 @@
 
 **Input**: User description: The rest of what Leapp users expect: the web console, Copy, filters, saved segments and columns.
 
-**Design reference**: `../paguri-design` at `5d8fe10`. `screens/SessionActions.html` cards 1, 2, 6 and 7, `screens/Options.html` (Web Console)
+**Design reference**: `../shoal-design` at `d9727a1`. `paguri/screens/SessionActions.html` cards 1, 2, 6 and 7, `paguri/screens/Options.html` (Web Console)
 
 ## Clarifications
 

@@ -8,7 +8,7 @@
 
 **Input**: User description: The second way to hand out credentials: tools ask Paguri when they need keys, and none are written to disk.
 
-**Design reference**: `../paguri-design` at `5d8fe10`. `screens/Options.html` cards 1 and 2, `screens/Profiles.html` card 5
+**Design reference**: `../shoal-design` at `d9727a1`. `paguri/screens/Options.html` cards 1 and 2, `paguri/screens/Profiles.html` card 5
 
 ## User Scenarios & Testing *(mandatory)*
 

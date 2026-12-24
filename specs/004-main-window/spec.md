@@ -8,7 +8,7 @@
 
 **Input**: User description: The window of the app: sidebar, top bar, sessions table and the bar at the bottom, laid out like Leapp with the look of Paguri.
 
-**Design reference**: `../paguri-design` at `5d8fe10`. `screens/Main.html`, `screens/States.html` card 1, `screens/SessionActions.html` cards 1 and 3
+**Design reference**: `../shoal-design` at `d9727a1`. `paguri/screens/Main.html`, `paguri/screens/States.html` card 1, `paguri/screens/SessionActions.html` cards 1 and 3
 
 ## Clarifications
 

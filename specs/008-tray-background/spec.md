@@ -8,7 +8,7 @@
 
 **Input**: User description: A tray icon with a menu to start and stop sessions, notifications, and reliable work through sleep, lost network and quit.
 
-**Design reference**: `../paguri-design` at `5d8fe10`. `screens/Tray.html`, `screens/States.html` cards 2 and 3
+**Design reference**: `../shoal-design` at `d9727a1`. `paguri/screens/Tray.html`, `paguri/screens/States.html` cards 2 and 3
 
 ## Clarifications
 

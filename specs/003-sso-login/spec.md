@@ -8,7 +8,7 @@
 
 **Input**: User description: Sign in to AWS IAM Identity Center in the browser, list the accounts and roles, get keys for one and write them, driven by a command for developers.
 
-**Design reference**: `../paguri-design` at `5d8fe10`. `screens/AddIntegration.html`, card 2
+**Design reference**: `../shoal-design` at `d9727a1`. `paguri/screens/AddIntegration.html`, card 2
 
 ## Clarifications
 

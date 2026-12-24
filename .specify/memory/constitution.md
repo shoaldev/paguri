@@ -23,6 +23,9 @@ behavior is interactive (focus, input, selection); layout is checked by running 
 
 Long-term access keys, SSO tokens and saved MFA sessions MUST be stored only in the operating
 system's keychain. If there is none, Paguri says so and keeps nothing; it never falls back to a file.
+A login on the page of a company (`012`) is kept by the browser, in a browser profile that only Paguri
+uses; Paguri never reads, copies or logs it, and can remove it. What such a page sends to AWS is held
+in memory and used once.
 The one thing written to disk is the short-lived key of a session the user started, in the AWS
 credentials file, when that method is chosen, and it is removed when the session stops. A secret MUST
 NOT appear in a log, an error message, the workspace file or a crash report.
@@ -77,4 +80,4 @@ This constitution overrides other project guidance where they conflict. Amending
 that states the reason and updates any spec or document the amendment contradicts. A plan that
 violates a principle MUST name the violation and justify it in its Complexity Tracking section.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-23 | **Last Amended**: 2026-12-23
+**Version**: 1.1.0 | **Ratified**: 2026-12-23 | **Last Amended**: 2026-12-24
