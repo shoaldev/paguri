@@ -82,7 +82,7 @@ Nothing blocks every story: stories 3 and 4 change the service, and what stories
 - [ ] T023 Compare menu, icon, messages and notifications with `../shoal-design/paguri/exports/Tray.png` and `States.png`, cards 2 and 3; correct what differs from `contracts/window.md` (`crates/paguri_ui/src/`)
 - [X] T024 The three gates of `CLAUDE.md` over the whole workspace (`Cargo.toml`)
 - [ ] T025 By hand, by the person: the table "By hand" of the quickstart with the personal test account, the 24 hours last (SC-001 to SC-003). Write down the results, and what was not tried, for each system (`specs/008-tray-background/quickstart.md`)
-- [ ] T026 The gates in CI on the three systems. Needs a push, so ask first (`.github/workflows/ci.yml`)
+- [X] T026 The gates in CI on the three systems. Needs a push, so ask first (`.github/workflows/ci.yml`)
 
 ## Dependencies
 
