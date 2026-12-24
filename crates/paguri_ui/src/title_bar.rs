@@ -1,0 +1,130 @@
+//! The top bar: the mark, the search and what concerns all sessions.
+
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::TitleBar;
+use gpui_kit::component::input::Input;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, px,
+};
+
+use crate::assets::{Icon, icon, mark};
+use crate::theme::{self, color};
+use crate::widgets::{divider, icon_button, on_click};
+use crate::window::MainWindow;
+
+/// Whether the system's own buttons lie over the left of the bar.
+const BUTTONS_AT_THE_LEFT: bool = cfg!(target_os = "macos");
+
+impl MainWindow {
+    pub(crate) fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let left = if BUTTONS_AT_THE_LEFT && !window.is_fullscreen() {
+            px(80.)
+        } else {
+            px(14.)
+        };
+        TitleBar::new()
+            .h(theme::BAR)
+            .pl(left)
+            .bg(color(theme::PANEL))
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .child(self.name(left, cx))
+                    .child(self.tools(cx)),
+            )
+    }
+
+    /// Above the sidebar and as wide; without the sidebar only as wide as it needs.
+    fn name(&self, left: gpui_kit::Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.layout.sidebar;
+        let view = cx.entity();
+        let name = if shown {
+            "Hide sidebar"
+        } else {
+            "Show sidebar"
+        };
+        div()
+            .h_full()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(14.))
+            .pr(px(8.))
+            .when(shown, |d| {
+                d.w(theme::SIDEBAR - left)
+                    .border_r_1()
+                    .border_color(color(theme::BORDER))
+            })
+            .child(mark(20.))
+            .child(
+                div()
+                    .flex_1()
+                    .font_semibold()
+                    .text_color(color(theme::BRIGHT))
+                    .child("Paguri"),
+            )
+            .child(icon_button(
+                "sidebar",
+                name,
+                Icon::Sidebar,
+                16.,
+                on_click(move |window, cx| view.update(cx, |v, cx| v.toggle_sidebar(window, cx))),
+            ))
+    }
+
+    fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .child(icon_button(
+                "add-session",
+                "Add Session",
+                Icon::Add,
+                18.,
+                None,
+            ))
+            .child(div().flex_1())
+            .child(icon_button("filter", "Filter", Icon::Filter, 16., None))
+            .child(self.search_field(cx))
+            .child(icon_button("sync", "Sync", Icon::Sync, 16., None))
+            .child(div().flex_1())
+            .child(icon_button("options", "Options", Icon::Settings, 16., None))
+            .when(!BUTTONS_AT_THE_LEFT, |d| d.child(divider()))
+    }
+    fn search_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = "Search session";
+        let input = Input::new(&self.search)
+            .aria_label(name)
+            .h(px(30.))
+            .bg(color(theme::SUNKEN))
+            .text_color(color(theme::BRIGHT))
+            .prefix(icon(Icon::Search, 14., theme::MUTED));
+        // The placeholder of the component would be at the left.
+        let empty = self.search.read(cx).value().is_empty();
+        let placeholder = div()
+            .absolute()
+            .inset_0()
+            .pl(px(30.))
+            .pr(px(10.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(color(theme::MUTED))
+            .child(name);
+        div()
+            .id("search")
+            .key_context("Search")
+            .relative()
+            .w(px(320.))
+            .child(input)
+            .when(empty, |d| d.child(placeholder))
+    }
+}

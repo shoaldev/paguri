@@ -7,8 +7,9 @@ Terraform, sops or kustomize can use its named profile. It works like Leapp, is 
 [GPUI Kit](https://github.com/longbridge/gpui-kit), and belongs to the same family as
 [Coris](https://github.com/corisdev/coris).
 
-**Status:** sessions, the AWS files (002) and AWS Single Sign-On (003) are built; there is no program to run
-yet, only a [command for developers](specs/003-sso-login/quickstart.md). The order of work is in
+**Status:** sessions, the AWS files (002), AWS Single Sign-On (003) and the window (004) are built. The window
+cannot add an integration or a session yet (005, 007), so try it with
+[made-up ones](specs/004-main-window/quickstart.md). The order of work is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#milestones).
 
 The name comes from *Pagurus*, the hermit crab, which borrows a shell and moves to another.
@@ -23,12 +24,13 @@ workspaces, importing from Leapp, and the AWS China and GovCloud partitions.
 
 ## Working on it
 
-Rust comes from [rust-toolchain.toml](rust-toolchain.toml) through [rustup](https://rustup.rs). Nothing else is
-needed so far.
+Rust comes from [rust-toolchain.toml](rust-toolchain.toml) through [rustup](https://rustup.rs). Linux also needs
+the libraries that [CI](.github/workflows/ci.yml) installs.
 
 ```sh
 cargo build --workspace
 cargo test --workspace
+cargo run -p paguri_ui --example samples   # the window with made-up sessions
 ```
 
 - [CLAUDE.md](CLAUDE.md): how coding agents work here

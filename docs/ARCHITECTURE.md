@@ -45,6 +45,7 @@ milestone that first uses it.
 | Area | Crate | Notes |
 |---|---|---|
 | UI | `gpui-kit` 0.13 | The same as Coris. Pins and re-exports GPUI and gpui-component. 1.1 exists; moving to it is decided together with Coris |
+| Fonts | Inter, JetBrains Mono | In the program (`crates/paguri_ui/assets`), under the SIL OFL 1.1 |
 | Tray | `tray-icon` 0.29, no default features, `ksni` | The default on Linux needs GTK and libappindicator. It does not tell when nothing shows the icon: on Linux ask D-Bus, with the `zbus` 5 of `ksni` |
 | Keychain | `keyring` 4.2 | macOS Keychain, Windows Credential Manager, Secret Service. Use `set_secret`: `set_password` takes twice the room on Windows |
 | AWS | `aws-sdk-ssooidc` 1.128, `aws-sdk-sso` 1.126, `aws-sdk-sts` 1.134 | Need Rust 1.94.1. Without `aws-config`: nothing is read from the person's AWS files or variables. `aws-sdk-sts` comes with 007 |
@@ -68,6 +69,7 @@ comments, order and line endings of what the user wrote.
 | Keys obtained with an MFA code | Keychain, so the code is not asked for at each start |
 | Keys of an active session | Memory, and the AWS credentials file with `credential-file-method` |
 | Sessions, integrations (without whether the person is signed in: the keychain knows), profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder; no secrets |
+| Size and place of the window, and whether the sidebar is shown | `window.json` in the same folder, written by the window |
 
 - `workspace.json` has a version number. A file newer than the app is not opened or overwritten.
 - Windows Credential Manager limits an entry to 2,560 bytes, so the keychain layer splits long values.

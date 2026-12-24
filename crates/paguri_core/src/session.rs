@@ -10,6 +10,12 @@ use crate::{Error, Result};
 #[serde(transparent)]
 pub struct SessionId(pub(crate) u64);
 
+impl SessionId {
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 /// How the keys are obtained. 007 adds what the last two need.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

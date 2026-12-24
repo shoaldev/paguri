@@ -5,6 +5,8 @@ pub mod aws_files;
 pub mod file;
 pub mod integration;
 pub mod keys;
+pub mod layout;
+pub mod list;
 pub mod profile;
 pub mod session;
 pub mod workspace;

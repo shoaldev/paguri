@@ -12,6 +12,11 @@ publish = false
 [workspace.dependencies]
 paguri_aws = { path = "crates/paguri_aws" }
 paguri_core = { path = "crates/paguri_core" }
+paguri_service = { path = "crates/paguri_service" }
+paguri_ui = { path = "crates/paguri_ui" }
+
+# The interface, only inside `paguri_ui`. Pins and re-exports GPUI and gpui-component.
+gpui-kit = "0.13"
 
 # What the app keeps: workspace.json.
 serde = { version = "1", features = ["derive"] }
