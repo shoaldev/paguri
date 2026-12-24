@@ -4,19 +4,42 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use paguri_aws::{AccountRole, Client, Code, Error as AwsError, SignIn};
-use paguri_core::integration::Integration;
+use paguri_aws::{Client, Code, Error as AwsError, SignIn};
+use paguri_core::integration::{AccountRole, Integration};
 use paguri_core::keys::Keys;
 use paguri_core::session::SessionKind;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::keychain::Keychain;
 use crate::{Error, Source};
 
-/// Extended when it is used this long before its end.
-const BEFORE_THE_END: Duration = Duration::from_secs(10 * 60);
+/// Extended when it is used this long before its end, and the person is told if it cannot be.
+pub(crate) const BEFORE_THE_END: Duration = Duration::from_secs(15 * 60);
+/// Not the name of an entry: only to learn whether there is a keychain.
+const NO_ENTRY: &str = "integration";
+
+/// Held until the keychain has written, also when the one who asked has given up: a sign-out that
+/// comes after must find what it has to remove.
+type Turn = Arc<OwnedMutexGuard<()>>;
+
+/// What may be known about a sign-in outside of `Sso`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Login {
+    pub ends_at: SystemTime,
+    /// AWS may extend it: it has not refused yet.
+    pub extends: bool,
+}
+
+impl Login {
+    fn of(sign_in: &SignIn) -> Self {
+        Self {
+            ends_at: sign_in.ends_at,
+            extends: sign_in.refresh_token.is_some(),
+        }
+    }
+}
 
 /// Clones share the keychain. Dropping a future of it cancels.
 #[derive(Clone)]
@@ -25,6 +48,7 @@ pub struct Sso {
     connect: Arc<dyn Fn(&str) -> Client + Send + Sync>,
     /// A refresh token may work only once, so one at a time.
     turn: Arc<Mutex<()>>,
+    now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
 /// As it is in the keychain.
@@ -58,23 +82,45 @@ impl Sso {
             keychain: Arc::new(keychain),
             connect: Arc::new(connect),
             turn: Arc::default(),
+            now: Arc::new(SystemTime::now),
         }
     }
 
-    /// Hands over the code and the address to open, and waits for the person. Says whether AWS lets
-    /// this sign-in be extended.
+    /// Instead of the clock of the system, as in `Config`.
+    pub fn with_clock(mut self, now: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
+        self.now = Arc::new(now);
+        self
+    }
+
+    /// Hands over the code and the address to open, and waits for the person. Nothing is kept yet.
     pub async fn sign_in(
         &self,
-        integration: &Integration,
+        start_url: &str,
+        region: &str,
         show: impl FnOnce(Code),
-    ) -> Result<bool, Error> {
+    ) -> Result<SignIn, Error> {
         // Before the person does something in the browser that could not be kept.
-        self.read(integration).await?;
-        let client = (self.connect)(&integration.region);
-        let sign_in = client.sign_in(&integration.start_url, show).await?;
-        let _turn = self.turn.lock().await;
-        self.write(integration, &sign_in).await?;
-        Ok(sign_in.refresh_token.is_some())
+        self.with_keychain(|k| k.read(NO_ENTRY)).await?;
+        Ok((self.connect)(region).sign_in(start_url, show).await?)
+    }
+
+    /// In place of an older one.
+    pub async fn keep(&self, integration: &Integration, sign_in: &SignIn) -> Result<Login, Error> {
+        let turn = self.turn().await;
+        self.write(integration, sign_in, &turn).await?;
+        Ok(Login::of(sign_in))
+    }
+
+    /// What the keychain has. It may have ended.
+    pub async fn login(&self, integration: &Integration) -> Result<Option<Login>, Error> {
+        let kept = self.read(integration).await?;
+        Ok(kept.as_ref().map(Login::of))
+    }
+
+    /// Extends the sign-in if it ends soon. One that still ends soon was refused, or, when it
+    /// `extends`, AWS could not be asked.
+    pub async fn extend(&self, integration: &Integration) -> Result<Login, Error> {
+        Ok(Login::of(&self.signed_in(integration).await?))
     }
 
     /// Every account and role of the person, sorted.
@@ -98,9 +144,9 @@ impl Sso {
 
     /// Removes the sign-in from the keychain also when AWS could not be told, and then says why.
     pub async fn sign_out(&self, integration: &Integration) -> Result<(), Error> {
-        let _turn = self.turn.lock().await;
+        let turn = self.turn().await;
         // AWS ends a sign-in only for a token that is still valid.
-        let told = match self.valid(integration).await {
+        let told = match self.valid(integration, &turn).await {
             Ok(sign_in) => {
                 let client = (self.connect)(&integration.region);
                 let told = client.sign_out(&sign_in.access_token).await;
@@ -137,22 +183,34 @@ impl Sso {
     }
 
     async fn signed_in(&self, integration: &Integration) -> Result<SignIn, Error> {
-        let _turn = self.turn.lock().await;
-        self.valid(integration).await
+        let turn = self.turn().await;
+        self.valid(integration, &turn).await
     }
 
-    /// Call it with the turn.
-    async fn valid(&self, integration: &Integration) -> Result<SignIn, Error> {
+    async fn turn(&self) -> Turn {
+        Arc::new(self.turn.clone().lock_owned().await)
+    }
+
+    async fn valid(&self, integration: &Integration, turn: &Turn) -> Result<SignIn, Error> {
         let kept = self.read(integration).await?;
-        let sign_in = kept.ok_or(AwsError::NotSignedIn)?;
-        let now = SystemTime::now();
+        let mut sign_in = kept.ok_or(AwsError::NotSignedIn)?;
+        let now = (self.now)();
         if sign_in.ends_at > now + BEFORE_THE_END {
             return Ok(sign_in);
         }
         match (self.connect)(&integration.region).extend(&sign_in).await {
             Ok(extended) => {
-                self.write(integration, &extended).await?;
+                self.write(integration, &extended, turn).await?;
                 Ok(extended)
+            }
+            // Not asked again.
+            Err(AwsError::NotSignedIn) if sign_in.refresh_token.take().is_some() => {
+                self.write(integration, &sign_in, turn).await?;
+                if sign_in.ends_at > now {
+                    Ok(sign_in)
+                } else {
+                    Err(AwsError::NotSignedIn.into())
+                }
             }
             Err(_) if sign_in.ends_at > now => Ok(sign_in),
             Err(error) => Err(error.into()),
@@ -174,7 +232,12 @@ impl Sso {
         }))
     }
 
-    async fn write(&self, integration: &Integration, sign_in: &SignIn) -> Result<(), Error> {
+    async fn write(
+        &self,
+        integration: &Integration,
+        sign_in: &SignIn,
+        turn: &Turn,
+    ) -> Result<(), Error> {
         let ends_at = sign_in.ends_at.duration_since(UNIX_EPOCH);
         let refresh_token = sign_in.refresh_token.as_ref();
         let value = serde_json::to_string(&Written {
@@ -187,7 +250,12 @@ impl Sso {
         });
         let value = SecretString::from(value.map_err(|_| Error::KeychainUnavailable)?);
         let name = name(integration);
-        self.with_keychain(move |k| k.write(&name, &value)).await
+        let turn = turn.clone();
+        self.with_keychain(move |k| {
+            let _turn = turn;
+            k.write(&name, &value)
+        })
+        .await
     }
 
     /// On a thread that may wait.

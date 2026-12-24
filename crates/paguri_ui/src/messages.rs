@@ -1,27 +1,141 @@
 //! What went wrong, in words that say what to do (004, contracts/window.md, Messages).
 
+use std::time::SystemTime;
+
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window, div,
-    px,
+    App, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, WeakEntity,
+    Window, div, px,
 };
+use jiff::ZonedDateTime;
 use paguri_core::aws_files::Question;
+use paguri_core::integration::IntegrationId;
 use paguri_core::profile::ProfileName;
-use paguri_core::session::SessionId;
-use paguri_service::{Error, Kind};
+use paguri_service::{Error, Kind, Step};
 
 use crate::assets::{Icon, icon};
 use crate::theme::{self, TextSize as _, color};
-use crate::widgets::pressable;
+use crate::widgets::{button, on_click, pressable};
+use crate::window::MainWindow;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
-    /// An error stays until it is closed, a warning leaves by itself.
-    pub error: bool,
+    pub level: Level,
+    /// Until it is closed; the others leave by themselves.
+    pub stays: bool,
     pub title: String,
     pub text: String,
+    /// Offers to log in to this integration.
+    pub log_in: Option<IntegrationId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Error,
+    Warning,
+    Information,
+}
+
+impl Message {
+    /// An error stays.
+    fn new(level: Level, title: String, text: impl Into<String>) -> Self {
+        Self {
+            level,
+            stays: level == Level::Error,
+            title,
+            text: text.into(),
+            log_in: None,
+        }
+    }
+
+    fn with_log_in(mut self, id: IntegrationId) -> Self {
+        self.stays = true;
+        self.log_in = Some(id);
+        self
+    }
+}
+
+/// "1 session", "2 active sessions".
+pub fn sessions(number: usize, which: &str) -> String {
+    let s = if number == 1 { "" } else { "s" };
+    format!("{number} {which}session{s}")
+}
+
+/// Hours and minutes where the computer is.
+pub fn local_time(time: SystemTime) -> String {
+    let zoned = ZonedDateTime::try_from(time);
+    zoned.map_or_else(|_| "--:--".into(), |t| t.strftime("%H:%M").to_string())
+}
+
+pub fn login_ends(id: IntegrationId, alias: &str, time: &str, active: usize) -> Message {
+    let title = titled(Some(alias), &format!("login ends at {time}"));
+    let text = format!("{} will stop.", sessions(active, "active "));
+    Message::new(Level::Warning, title, text).with_log_in(id)
+}
+
+pub fn login_ended(id: IntegrationId, alias: &str, stopped: usize) -> Message {
+    let text = format!(
+        "{} stopped. Start one to log in again.",
+        sessions(stopped, "")
+    );
+    Message::new(Level::Warning, titled(Some(alias), "login ended"), text).with_log_in(id)
+}
+
+pub fn no_roles(alias: &str) -> Message {
+    Message::new(
+        Level::Information,
+        titled(Some(alias), "no roles found"),
+        "No account is assigned to you yet. Ask your AWS administrator.",
+    )
+}
+
+/// 005, contracts/window.md, Messages.
+pub fn integration_failed(alias: &str, step: Step, error: &Error) -> Message {
+    use Level::{Error as Wrong, Warning};
+    let sentence = || format!("{error}.");
+    let (level, title, text) = match (step, error.kind()) {
+        (_, Kind::KeychainUnavailable) => (
+            Wrong,
+            "system vault is locked",
+            "Unlock the keychain, then try again.".into(),
+        ),
+        (_, Kind::AwsFileNotWritable) => (Wrong, "cannot use the file", sentence()),
+        (Step::LogOut, _) => (
+            Warning,
+            "logged out only here",
+            "AWS could not be reached. The login ends there by itself.".into(),
+        ),
+        (Step::LogIn, Kind::NotSignedIn) => (
+            Warning,
+            "login timed out",
+            "Sync the integration to try again.".into(),
+        ),
+        (Step::LogIn, Kind::AccessDenied) => (
+            Wrong,
+            "login was not allowed",
+            "You chose Deny on the AWS page.".into(),
+        ),
+        (Step::LogIn, Kind::NoNetwork) => (
+            Wrong,
+            "no connection to AWS",
+            "Check the network and the proxy, then sync again.".into(),
+        ),
+        (Step::LogIn, Kind::SlowedDown) => (Wrong, "AWS is busy", "Sync again in a moment.".into()),
+        (Step::Sync, Kind::NoNetwork) => (
+            Wrong,
+            "no connection to AWS",
+            "The sessions are as they were. Sync again.".into(),
+        ),
+        (Step::Sync, Kind::SlowedDown) => (
+            Wrong,
+            "AWS is busy",
+            "The sessions are as they were. Sync again.".into(),
+        ),
+        _ => (Wrong, "something went wrong", sentence()),
+    };
+    Message::new(level, titled(Some(alias), title), text)
 }
 
 /// `renewing`: the session was active, so its keys still work.
@@ -38,11 +152,6 @@ pub fn failed(alias: Option<&str>, renewing: bool, error: &Error) -> Message {
             true,
             "stopped",
             "Another program changed the profile. Start the session again.".into(),
-        ),
-        (_, Kind::NotSignedIn) => (
-            false,
-            "login ended",
-            "Log in to the integration again, then start the session.".into(),
         ),
         (_, Kind::AccessDenied) => (
             true,
@@ -67,27 +176,30 @@ pub fn failed(alias: Option<&str>, renewing: bool, error: &Error) -> Message {
             "Unlock the keychain to use your sessions.".into(),
         ),
         (_, Kind::AwsFileNotWritable) => (true, "cannot use the file", sentence()),
-        (_, Kind::WrongInput | Kind::Unexpected) => (true, "something went wrong", sentence()),
+        (_, Kind::NotSignedIn | Kind::WrongInput | Kind::Unexpected) => {
+            (true, "something went wrong", sentence())
+        }
     };
-    Message {
-        error: is_error,
-        title: titled(alias, title),
-        text,
-    }
+    let level = if is_error {
+        Level::Error
+    } else {
+        Level::Warning
+    };
+    Message::new(level, titled(alias, title), text)
 }
 
 /// Until 006 asks whether to replace it (research R7).
 pub fn in_use(alias: Option<&str>, profile: &ProfileName, question: &Question) -> Message {
     let files = question.files.iter().map(|f| f.path.display().to_string());
     let files = files.collect::<Vec<_>>().join(" and ");
-    Message {
-        error: true,
-        title: titled(alias, &format!("the profile {profile} is in use")),
-        text: format!(
+    Message::new(
+        Level::Error,
+        titled(alias, &format!("the profile {profile} is in use")),
+        format!(
             "It is in {files} and Paguri did not write it. Rename it there, or give the session \
              another profile."
         ),
-    }
+    )
 }
 
 fn titled(alias: Option<&str>, title: &str) -> String {
@@ -100,21 +212,41 @@ fn titled(alias: Option<&str>, title: &str) -> String {
         .unwrap_or_default()
 }
 
-/// At the bottom right, in place of an older one about the same session.
-pub fn show(message: Message, session: Option<SessionId>, window: &mut Window, cx: &mut App) {
-    let (shown, edge) = if message.error {
-        (Icon::Error, theme::RED)
-    } else {
-        (Icon::Warning, theme::YELLOW)
+pub fn take_back(about: u64, window: &mut Window, cx: &mut App) {
+    window.remove_notification1::<Message>(("message", about), cx);
+}
+
+/// At the bottom right, in place of an older one about the same thing. `about` is the number of a
+/// session or an integration, which are never the same, or 0.
+pub fn show(
+    message: Message,
+    about: u64,
+    view: WeakEntity<MainWindow>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (shown, edge) = match message.level {
+        Level::Error => (Icon::Error, theme::RED),
+        Level::Warning => (Icon::Warning, theme::YELLOW),
+        Level::Information => (Icon::Info, theme::PRIMARY),
     };
-    let key = session.map_or(0, SessionId::number);
     let note = Notification::new()
-        .id1::<Message>(("message", key))
-        .autohide(!message.error)
+        .id1::<Message>(("message", about))
+        .autohide(!message.stays)
         .p_0()
         .border_color(color(theme::BORDER_STRONG))
         .content(move |_, _, cx| {
             let note = cx.entity();
+            let log_in = message.log_in.map(|id| {
+                let (note, view) = (note.clone(), view.clone());
+                let press = on_click(move |window, cx| {
+                    let _ = view.update(cx, |v, _| v.log_in(id.number()));
+                    note.update(cx, |note, cx| note.dismiss(window, cx));
+                });
+                button("log-in-again", "Log in", None, false, press)
+                    .mt(px(8.))
+                    .test_support()
+            });
             let close = move |_: &_, window: &mut Window, cx: &mut App| {
                 note.update(cx, |note, cx| note.dismiss(window, cx));
             };
@@ -144,7 +276,8 @@ pub fn show(message: Message, session: Option<SessionId>, window: &mut Window, c
                                 .line_height(px(17.))
                                 .text_color(color(theme::MUTED))
                                 .child(message.text.clone()),
-                        ),
+                        )
+                        .children(log_in.map(|button| div().flex().child(button))),
                 )
                 .child(
                     pressable("close-message", "Close message", Some(Box::new(close)))
@@ -179,8 +312,6 @@ mod tests {
     #[test]
     fn names_the_session_and_what_to_do() {
         for (message, error, title, text) in [
-            (starting(Aws::NotSignedIn), false, "login ended", "Log in"),
-            (renewing(Aws::NotSignedIn), false, "login ended", "Log in"),
             (
                 starting(Aws::AccessDenied),
                 true,
@@ -244,7 +375,8 @@ mod tests {
                 "No.",
             ),
         ] {
-            assert_eq!(message.error, error, "{message:?}");
+            assert_eq!(message.level == Level::Error, error, "{message:?}");
+            assert_eq!(message.stays, error, "{message:?}");
             assert_eq!(message.title, format!("Shop: {title}"));
             assert!(message.text.starts_with(text), "{message:?}");
         }
@@ -254,5 +386,78 @@ mod tests {
     fn without_a_session_the_title_stands_alone() {
         let message = failed(None, false, &Error::KeychainUnavailable);
         assert_eq!(message.title, "System vault is locked");
+    }
+
+    #[test]
+    fn an_integration_says_what_to_do() {
+        use Level::{Error as Wrong, Warning};
+        for (step, error, level, title, text) in [
+            (
+                Step::LogIn,
+                Aws::TimedOut,
+                Warning,
+                "login timed out",
+                "Sync the integration",
+            ),
+            (
+                Step::LogIn,
+                Aws::AccessDenied,
+                Wrong,
+                "login was not allowed",
+                "You chose Deny",
+            ),
+            (
+                Step::LogIn,
+                Aws::NoNetwork,
+                Wrong,
+                "no connection to AWS",
+                "Check the network",
+            ),
+            (
+                Step::Sync,
+                Aws::NoNetwork,
+                Wrong,
+                "no connection to AWS",
+                "The sessions are as",
+            ),
+            (
+                Step::Sync,
+                Aws::SlowedDown,
+                Wrong,
+                "AWS is busy",
+                "The sessions are as",
+            ),
+            (
+                Step::Sync,
+                Aws::NotSignedIn,
+                Wrong,
+                "something went wrong",
+                "You are not signed",
+            ),
+            (
+                Step::LogOut,
+                Aws::NoNetwork,
+                Warning,
+                "logged out only here",
+                "AWS could not be",
+            ),
+        ] {
+            let message = integration_failed("Example Corp", step, &error.into());
+            assert_eq!(message.level, level, "{message:?}");
+            assert_eq!(message.title, format!("Example Corp: {title}"));
+            assert!(message.text.starts_with(text), "{message:?}");
+        }
+        for step in [Step::LogIn, Step::Sync, Step::LogOut] {
+            let message = integration_failed("X", step, &Error::KeychainUnavailable);
+            assert_eq!(message.title, "X: system vault is locked");
+        }
+        assert_eq!(no_roles("X").level, Level::Information);
+        assert!(!no_roles("X").stays);
+    }
+
+    #[test]
+    fn counts_sessions() {
+        assert_eq!(sessions(1, "active "), "1 active session");
+        assert_eq!(sessions(2, ""), "2 sessions");
     }
 }

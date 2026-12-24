@@ -3,6 +3,7 @@
 use std::time::{Duration, SystemTime};
 
 use aws_sdk_sso::config::retry::RetryConfig;
+use paguri_core::integration::AccountRole;
 use paguri_core::keys::Keys;
 use secrecy::{ExposeSecret, SecretString};
 use tokio::task::JoinSet;
@@ -13,14 +14,6 @@ const AT_A_TIME: usize = 5;
 const PAGE: i32 = 100;
 /// With hundreds of accounts AWS asks to slow down more than once.
 const TRIES: u32 = 8;
-
-/// A role that the person may use in an account.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct AccountRole {
-    pub account_name: String,
-    pub account_id: String,
-    pub role: String,
-}
 
 impl Client {
     /// Every role in every account, sorted. Dropping it cancels.

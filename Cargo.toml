@@ -21,6 +21,8 @@ gpui-kit = "0.13"
 # What the app keeps: workspace.json.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The local time, only inside `paguri_ui`.
+jiff = "1.1"
 thiserror = "2"
 # Keys in memory: not printed by `Debug`, wiped when dropped.
 secrecy = { version = "0.10", features = ["serde"] }
@@ -40,7 +42,7 @@ keyring = "4.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 # Development
-# Opens the browser; the window (005) needs it too.
+# Opens the browser, only in the example of `paguri_service`.
 open = "5.4"
 proptest = "1"
 

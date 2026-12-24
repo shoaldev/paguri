@@ -1,5 +1,7 @@
 //! The user stories of 002, with a source of keys that the test answers and a clock it can move.
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -70,6 +72,7 @@ impl App {
                 asked.send((session, reply)).unwrap();
                 Box::pin(async move { answer.await.unwrap_or(Err(network())) })
             }),
+            sso: common::Aws::new(0, false).sso(),
             now: Arc::new(move || start.0 + start.1.elapsed() + *ahead.lock().unwrap()),
         };
         let (commands, runner) = prepare(config).unwrap();
@@ -629,6 +632,7 @@ async fn a_newer_workspace_starts_nothing() {
         folder: folder.path().into(),
         paths: Paths::new(None, None, folder.path()),
         source: Arc::new(|_, _| Box::pin(async { Err(network()) })),
+        sso: common::Aws::new(0, false).sso(),
         now: Arc::new(SystemTime::now),
     };
     let error = prepare(config).err().unwrap();
@@ -653,6 +657,7 @@ fn shutting_down_stops_every_session() {
                 Ok(Keys::new(value(), value(), value(), ends_at).unwrap())
             })
         }),
+        sso: common::Aws::new(0, false).sso(),
         now: Arc::new(SystemTime::now),
     })
     .unwrap();

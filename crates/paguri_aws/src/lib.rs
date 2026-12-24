@@ -12,7 +12,6 @@ use aws_sdk_sso::config::timeout::TimeoutConfig;
 use aws_sdk_sso::config::{AppName, BehaviorVersion, Region, SharedHttpClient};
 use aws_sdk_sso::error::{ProvideErrorMetadata, SdkError};
 
-pub use portal::AccountRole;
 pub use sign_in::{Code, SignIn};
 
 /// What AWS and the person see.

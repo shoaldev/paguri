@@ -14,8 +14,8 @@ paguri ──► paguri_ui ──► paguri_service ──► paguri_aws ──�
 |---|---|---|
 | `paguri_core` | Sessions, integrations, profiles and their states; when to renew; the workspace file; the editor of the AWS files. No network, no keychain. | no |
 | `paguri_aws` | Calls to AWS: SSO sign-in, accounts and roles, STS, the web console address. Maps AWS errors to our own. | no |
-| `paguri_service` | Owns the state. Takes commands, runs the work, sends events. Holds the keychain, notifications, wake-up detection and the local socket. | no |
-| `paguri_ui` | Window and tray. | yes |
+| `paguri_service` | Owns the state. Takes commands, runs the work, sends events. Holds the keychain, wake-up detection and the local socket. | no |
+| `paguri_ui` | Window, tray and system notifications. | yes |
 | `paguri` | Binary. Answers `paguri session generate` and `--version` before any UI code; otherwise starts the app. | yes |
 
 ## Data flow
@@ -55,7 +55,8 @@ milestone that first uses it.
 | Files | `tempfile` 3 | Atomic replace, readable only by the user from the start. The lock is the standard library's |
 | Own entries | `sha2` 0.10 | Hashes of the lines written to the AWS files |
 | Secrets in memory | `secrecy` 0.10 | Not printed by `Debug` |
-| Desktop | `notify-rust` 4.19, `open` 5.4 | Notifications; opening the browser. The service hands over the address, the caller opens it |
+| Desktop | none: GPUI | Notifications and opening the browser. The service hands over the address, the window opens it. macOS shows notifications only for an app bundle, so the window says the same. `open` 5.4 is only for the example of `paguri_service` |
+| Local time | `jiff` 1.1 | Only in `paguri_ui` |
 
 The AWS files are edited by our own line editor in `paguri_core`: an INI library would lose the
 comments, order and line endings of what the user wrote.
@@ -68,7 +69,7 @@ comments, order and line endings of what the user wrote.
 | Long-term access keys of an IAM User | Keychain, per session |
 | Keys obtained with an MFA code | Keychain, so the code is not asked for at each start |
 | Keys of an active session | Memory, and the AWS credentials file with `credential-file-method` |
-| Sessions, integrations (without whether the person is signed in: the keychain knows), profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder; no secrets |
+| Sessions, integrations (without whether the person is signed in: the keychain knows; with the profile, region and pin of each session that a logout removed), profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder; no secrets |
 | Size and place of the window, and whether the sidebar is shown | `window.json` in the same folder, written by the window |
 
 - `workspace.json` has a version number. A file newer than the app is not opened or overwritten.

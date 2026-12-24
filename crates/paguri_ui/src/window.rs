@@ -7,6 +7,7 @@ use std::time::Duration;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{TableEvent, TableState};
@@ -16,16 +17,18 @@ use gpui_kit::{
     IntoElement, KeyBinding, NoAction, ParentElement as _, Pixels, Point, Render, SharedString,
     Styled as _, Subscription, Task, Window, WindowBounds, actions, div, px,
 };
+use paguri_core::integration::{Integration, IntegrationId};
 use paguri_core::layout::{Layout, Mode, Place};
 use paguri_core::list::{self, Column, Section, Sort};
 use paguri_core::session::{Session, SessionId, SessionKind, State};
-use paguri_service::{Command, Commands, Error, Event, Snapshot};
+use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Snapshot, Waiting};
 
 use crate::assets::{Icon, mark};
-use crate::messages;
+use crate::integration_form::Form;
 use crate::table::{self, Sessions};
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{button, on_click};
+use crate::{messages, notifications};
 
 actions!(
     paguri,
@@ -51,6 +54,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Toggle, table),
         KeyBinding::new("shift-f10", OpenMenu, table),
         KeyBinding::new("menu", OpenMenu, table),
+        KeyBinding::new("shift-f10", OpenMenu, Some("Integration")),
+        KeyBinding::new("menu", OpenMenu, Some("Integration")),
         // The table would select a column, and with it no session.
         KeyBinding::new("left", NoAction, table),
         KeyBinding::new("right", NoAction, table),
@@ -72,6 +77,13 @@ pub fn pin_name(session: &Session) -> &'static str {
     }
 }
 
+pub(crate) struct ShownMenu {
+    pub popup: Entity<PopupMenu>,
+    pub at: Point<Pixels>,
+    pub back: FocusHandle,
+    pub _closed: Subscription,
+}
+
 pub struct MainWindow {
     /// Or why there is no service.
     commands: Result<Commands, SharedString>,
@@ -85,9 +97,12 @@ pub struct MainWindow {
     folder: PathBuf,
     saving: Option<Task<()>>,
     pub(crate) table: Entity<TableState<Sessions>>,
-    pub(crate) menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    pub(crate) menu: Option<ShownMenu>,
+    pub(crate) form: Option<(DialogId, Entity<Form>)>,
+    /// The login window, and the code it shows.
+    pub(crate) waiting: Option<(DialogId, Code)>,
     /// Has the focus while no part of the window can have it, so that keys still reach the window.
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     _subscriptions: [Subscription; 6],
 }
 
@@ -119,6 +134,7 @@ impl MainWindow {
             })
             .detach();
         }
+        notifications::listen(cx.weak_entity(), window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let subscriptions = [
@@ -156,6 +172,8 @@ impl MainWindow {
             saving: None,
             table,
             menu: None,
+            form: None,
+            waiting: None,
             focus,
             _subscriptions: subscriptions,
         }
@@ -166,16 +184,42 @@ impl MainWindow {
             self.session(id)
                 .map(|(s, state)| (s.alias.as_str(), *state))
         };
-        let (message, session) = match event {
+        let alias = |id| {
+            self.integration_of(id)
+                .map_or("", |(i, _)| i.alias.as_str())
+        };
+        let (message, about) = match event {
             Event::Changed(snapshot) => {
-                self.snapshot = Some(snapshot);
+                let old = self.snapshot.replace(snapshot);
+                self.forget_the_end(old.and_then(|s| s.login), window, cx);
+                self.follow_login(window, cx);
                 return self.refresh(cx);
             }
-            Event::Failed { session, error } => {
+            Event::Failed {
+                about: About::NewIntegration,
+                error,
+            } => {
+                if let Some((_, form)) = &self.form {
+                    form.update(cx, |form, cx| form.failed(&error, cx));
+                }
+                return;
+            }
+            Event::Failed {
+                about: About::Integration(id, step),
+                error,
+            } => {
+                let message = messages::integration_failed(alias(id), step, &error);
+                (message, id.number())
+            }
+            Event::Failed { about, error } => {
+                let session = match about {
+                    About::Session(id) => Some(id),
+                    _ => None,
+                };
                 let now = session.and_then(now);
                 let renewing = now.is_some_and(|(_, state)| state == State::Active);
                 let message = messages::failed(now.map(|(alias, _)| alias), renewing, &error);
-                (message, session)
+                (message, session.map_or(0, SessionId::number))
             }
             Event::AskToReplace {
                 session,
@@ -183,12 +227,55 @@ impl MainWindow {
                 question,
             } => {
                 let alias = now(session).map(|(alias, _)| alias);
-                (messages::in_use(alias, &profile, &question), Some(session))
+                let message = messages::in_use(alias, &profile, &question);
+                (message, session.number())
             }
+            Event::LoginEnds {
+                integration: id,
+                ends_at,
+                active,
+            } => {
+                let time = messages::local_time(ends_at);
+                notifications::login_ends(id, alias(id), &time, active, cx);
+                (
+                    messages::login_ends(id, alias(id), &time, active),
+                    id.number(),
+                )
+            }
+            Event::LoginEnded {
+                integration: id,
+                stopped,
+            } => {
+                let names = stopped.iter().filter_map(|id| now(*id));
+                let names: Vec<_> = names.map(|(alias, _)| alias).collect();
+                notifications::login_ended(id, alias(id), &names, cx);
+                (
+                    messages::login_ended(id, alias(id), stopped.len()),
+                    id.number(),
+                )
+            }
+            Event::NoRoles(id) => (messages::no_roles(alias(id)), id.number()),
             // The rows show it; 006 adds a message.
             Event::StoppedByAnother { .. } => return,
         };
-        messages::show(message, session, window, cx);
+        let view = cx.weak_entity();
+        messages::show(message, about, view, window, cx);
+    }
+
+    /// A login that worked takes away what was said about the one before.
+    fn forget_the_end(&self, old: Option<Waiting>, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.snapshot.as_ref().and_then(|s| s.login.as_ref());
+        let Some(id) = old.and_then(|l| l.integration) else {
+            return;
+        };
+        // After one that failed or was cancelled the integration has nothing more to do.
+        let works = self
+            .integration_of(id)
+            .is_some_and(|(_, link)| *link == Link::Busy);
+        if works && now.and_then(|l| l.integration) != Some(id) {
+            messages::take_back(id.number(), window, cx);
+            notifications::take_back(id, cx);
+        }
     }
 
     /// Decides the rows again and looks up the selected one. A session that is no longer shown is
@@ -260,7 +347,27 @@ impl MainWindow {
         Some((session, *state))
     }
 
-    fn send(&self, command: Command) {
+    pub(crate) fn integration_of(&self, id: IntegrationId) -> Option<&(Integration, Link)> {
+        let integrations = &self.snapshot.as_ref()?.integrations;
+        integrations.iter().find(|(i, _)| i.id() == id)
+    }
+
+    pub(crate) fn sync_all(&self) {
+        let integrations = self.snapshot.iter().flat_map(|s| &s.integrations);
+        for (integration, _) in integrations {
+            self.send(Command::Sync(integration.id()));
+        }
+    }
+
+    /// By the number of the integration.
+    pub(crate) fn log_in(&self, number: u64) {
+        let mut all = self.snapshot.iter().flat_map(|s| &s.integrations);
+        if let Some((integration, _)) = all.find(|(i, _)| i.id().number() == number) {
+            self.send(Command::LogIn(integration.id()));
+        }
+    }
+
+    pub(crate) fn send(&self, command: Command) {
         if let Ok(commands) = &self.commands {
             commands.send(command);
         }
@@ -311,17 +418,26 @@ impl MainWindow {
                 "It stops if it is active. It cannot be brought back."
             }
         };
+        self.ask(title, text.into(), Command::DeleteSession(id), window, cx);
+    }
+
+    /// Sends the command when the person presses Delete.
+    pub(crate) fn ask(
+        &mut self,
+        title: SharedString,
+        text: SharedString,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let view = cx.entity();
         let (cancel, delete) = (cx.focus_handle(), cx.focus_handle());
         let (cancel, delete) = (cancel.tab_stop(true), delete.tab_stop(true));
-        // Closed here, or it would take the focus from the dialog, which gives it back to the table.
-        if self.menu.take().is_some() {
-            self.focus_table(window, cx);
-        }
+        self.close_menu(window, cx);
         window.open_dialog(cx, move |dialog, _, _| {
             let confirm = {
-                let view = view.clone();
-                move |cx: &mut App| view.read(cx).send(Command::DeleteSession(id))
+                let (view, command) = (view.clone(), command.clone());
+                move |cx: &mut App| view.read(cx).send(command.clone())
             };
             let press = confirm.clone();
             let close = on_click(|window, cx| window.close_dialog(cx));
@@ -343,7 +459,7 @@ impl MainWindow {
                     window.close_dialog(cx);
                     false
                 })
-                .child(div().text_color(color(theme::MUTED)).child(text))
+                .child(div().text_color(color(theme::MUTED)).child(text.clone()))
                 .footer(
                     div()
                         .flex()
@@ -427,12 +543,16 @@ impl MainWindow {
             let text = "Add an integration to bring in your AWS Single Sign-On accounts, or \
                         create a session yourself.";
             let add = Some(Icon::Add);
+            let view = cx.entity();
+            let open = on_click(move |window, cx| {
+                view.update(cx, |v, cx| v.open_form(None, window, cx));
+            });
             let buttons = div()
                 .mt(px(4.))
                 .flex()
                 .gap(px(8.))
                 .child(
-                    button("first-integration", "Add Integration", add, true, None).test_support(),
+                    button("first-integration", "Add Integration", add, true, open).test_support(),
                 )
                 .child(button("first-session", "Add Session", add, false, None).test_support());
             let middle = middle("first-run", "No sessions yet", text.into());

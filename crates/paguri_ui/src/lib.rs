@@ -2,7 +2,9 @@
 
 mod action_bar;
 mod assets;
+mod integration_form;
 mod messages;
+mod notifications;
 mod sidebar;
 mod table;
 #[cfg(test)]
@@ -34,6 +36,8 @@ pub fn run(service: Result<Service, Error>, folder: PathBuf) {
             gpui_kit::init(cx);
             theme::install(cx);
             window::bind_keys(cx);
+            // Windows and Linux show it as the sender of notifications.
+            cx.set_app_identity("dev.coris.paguri", "Paguri");
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.set_menus(vec![
                 Menu::new("Paguri").items([MenuItem::action("Quit Paguri", Quit)]),

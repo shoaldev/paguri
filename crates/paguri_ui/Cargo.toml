@@ -8,14 +8,17 @@ publish.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
+jiff.workspace = true
 paguri_core.workspace = true
 paguri_service.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
-paguri_aws.workspace = true
+paguri_aws = { workspace = true, features = ["stand-in"] }
+secrecy.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

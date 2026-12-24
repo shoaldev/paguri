@@ -1,14 +1,16 @@
 //! Buttons and lines that several parts of the window share. Every one that works is a Tab stop
 //! and shows a ring when it was reached by keyboard.
 
+use std::time::Duration;
+
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
-    transparent_black,
+    Animation, AnimationExt as _, App, ClickEvent, Div, ElementId, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Transformation, Window, div, percentage, px, transparent_black,
 };
 
 use crate::assets::{Icon, icon};
@@ -54,6 +56,15 @@ pub fn icon_button(
     size: f32,
     f: OnClick,
 ) -> impl IntoElement {
+    icon_button_with(id, name, icon(shown, size, theme::MUTED), f)
+}
+
+pub fn icon_button_with(
+    id: &'static str,
+    name: &'static str,
+    shown: impl IntoElement,
+    f: OnClick,
+) -> impl IntoElement {
     let works = f.is_some();
     pressable(id, name, f)
         .size(px(28.))
@@ -61,7 +72,7 @@ pub fn icon_button(
         .rounded(px(5.))
         .when(works, |b| b.hover(|s| s.bg(color(theme::CURRENT))))
         .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
-        .child(icon(shown, size, theme::MUTED))
+        .child(shown)
         .test_support()
 }
 
@@ -106,6 +117,28 @@ pub fn button(
         })
         .children(shown.map(|shown| icon(shown, 14., text)))
         .child(name)
+}
+
+/// `.gh` of the design: a button beside the first choice.
+pub fn quiet_button(id: &'static str, name: &'static str, f: OnClick) -> Stateful<Div> {
+    pressable(id, name, f)
+        .h(px(28.))
+        .px(px(12.))
+        .rounded(px(6.))
+        .hover(|s| s.bg(color(theme::ELEVATED)))
+        .text_px(12.)
+        .font_medium()
+        .text_color(color(theme::FOREGROUND))
+        .child(name)
+}
+
+/// Something goes on.
+pub fn turning(shown: Icon, size: f32, token: u32) -> impl IntoElement {
+    icon(shown, size, token).with_animation(
+        "turning",
+        Animation::new(Duration::from_secs(1)).repeat(),
+        |icon, part| icon.with_transformation(Transformation::rotate(percentage(part))),
+    )
 }
 
 /// The thin line between groups of icons.

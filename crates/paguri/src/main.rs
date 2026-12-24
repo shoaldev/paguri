@@ -33,6 +33,7 @@ fn main() {
             &home,
         ),
         source: sso.source(),
+        sso,
         now: Arc::new(SystemTime::now),
     });
     paguri_ui::run(service, folder);

@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::file::{self, Lock};
-use crate::integration::{Integration, IntegrationId, clean_start_url};
+use crate::integration::{
+    AccountRole, Integration, IntegrationId, Remembered, check_alias, clean_start_url,
+};
 use crate::profile::ProfileName;
 use crate::session::{Session, SessionId, SessionKind, check_region};
 use crate::{Error, Result};
@@ -92,12 +94,107 @@ impl Workspace {
             alias,
             start_url: clean_start_url(start_url)?,
             region,
+            remembered: Vec::new(),
         };
         integration.check()?;
         self.next_id += 1;
         let id = integration.id;
         self.integrations.push(integration);
         Ok(id)
+    }
+
+    pub fn rename_integration(&mut self, id: IntegrationId, alias: String) -> Result<()> {
+        check_alias(&alias)?;
+        self.integration_mut(id)?.alias = alias;
+        Ok(())
+    }
+
+    /// Makes the sessions of the integration those of `roles`, and keeps what the person set (005,
+    /// research R4). Gives the sessions that went.
+    pub fn sync(&mut self, id: IntegrationId, roles: &[AccountRole]) -> Result<Vec<SessionId>> {
+        let remembered = std::mem::take(&mut self.integration_mut(id)?.remembered);
+        let mut roles = roles.to_vec();
+        roles.sort();
+        roles.dedup_by(|a, b| a.account_id == b.account_id && a.role == b.role);
+
+        let find = |session: &Session| roles.iter().find(|r| is_of(session, id, r));
+        let gone = self.remove_sessions(|s| s.integration() == Some(id) && find(s).is_none());
+        for session in &mut self.sessions {
+            if let Some(role) = find(session) {
+                session.alias.clone_from(&role.account_name);
+                session.check()?;
+            }
+        }
+        for role in &roles {
+            if self.sessions.iter().any(|s| is_of(s, id, role)) {
+                continue;
+            }
+            let mut before = remembered.iter();
+            let before = before.find(|r| r.account_id == role.account_id && r.role == role.role);
+            let kind = SessionKind::SingleSignOn {
+                integration: id,
+                account_id: role.account_id.clone(),
+                role: role.role.clone(),
+            };
+            let (profile, region) = match before {
+                Some(before) => (before.profile.clone(), before.region.clone()),
+                None => (ProfileName::default(), self.default_region.clone()),
+            };
+            self.add_session(role.account_name.clone(), kind, profile, region)?;
+            if let Some(added) = self.sessions.last_mut() {
+                added.pinned = before.is_some_and(|b| b.pinned);
+            }
+        }
+        Ok(gone)
+    }
+
+    /// Removes the sessions of the integration and remembers what the person set. Gives the
+    /// sessions that went.
+    pub fn forget_sessions(&mut self, id: IntegrationId) -> Result<Vec<SessionId>> {
+        let of_integration = self
+            .sessions
+            .iter()
+            .filter_map(|session| match &session.kind {
+                SessionKind::SingleSignOn {
+                    integration,
+                    account_id,
+                    role,
+                } if *integration == id => Some(Remembered {
+                    account_id: account_id.clone(),
+                    role: role.clone(),
+                    profile: session.profile.clone(),
+                    region: session.region.clone(),
+                    pinned: session.pinned,
+                }),
+                _ => None,
+            });
+        let new: Vec<_> = of_integration.collect();
+        // What an earlier logout remembered stays until a sync.
+        let remembered = &mut self.integration_mut(id)?.remembered;
+        for new in new {
+            remembered.retain(|r| r.account_id != new.account_id || r.role != new.role);
+            remembered.push(new);
+        }
+        Ok(self.remove_sessions(|s| s.integration() == Some(id)))
+    }
+
+    /// With its sessions. Gives those.
+    pub fn delete_integration(&mut self, id: IntegrationId) -> Result<Vec<SessionId>> {
+        self.integration_mut(id)?;
+        self.integrations.retain(|i| i.id != id);
+        Ok(self.remove_sessions(|s| s.integration() == Some(id)))
+    }
+
+    fn integration_mut(&mut self, id: IntegrationId) -> Result<&mut Integration> {
+        let found = self.integrations.iter_mut().find(|i| i.id == id);
+        found.ok_or(NO_INTEGRATION)
+    }
+
+    fn remove_sessions(&mut self, goes: impl Fn(&Session) -> bool) -> Vec<SessionId> {
+        let gone = self.sessions.iter().filter(|s| goes(s));
+        let gone: Vec<_> = gone.map(Session::id).collect();
+        self.sessions.retain(|s| !gone.contains(&s.id));
+        gone
     }
 
     pub fn add_session(
@@ -177,6 +274,10 @@ impl Workspace {
         for session in self.sessions.iter_mut().filter(|s| s.profile == *from) {
             session.profile = to.clone();
         }
+        let remembered = self.integrations.iter_mut().flat_map(|i| &mut i.remembered);
+        for session in remembered.filter(|r| r.profile == *from) {
+            session.profile = to.clone();
+        }
     }
 
     fn check_session(&self, session: &Session) -> Result<()> {
@@ -188,7 +289,7 @@ impl Workspace {
             SessionKind::SingleSignOn { integration, .. }
                 if self.integration(integration).is_none() =>
             {
-                Err(Error::WrongInput("There is no such integration"))
+                Err(NO_INTEGRATION)
             }
             _ => Ok(()),
         }
@@ -204,7 +305,9 @@ impl Workspace {
             let id = self.integrations[i].id;
             id.0 < self.next_id && self.integrations[..i].iter().all(|other| other.id != id)
         };
+        let mut remembered = self.integrations.iter().flat_map(|i| &i.remembered);
         check_region(&self.default_region).is_ok()
+            && remembered.all(|r| self.profiles.contains(&r.profile))
             && self.integrations.iter().all(|i| i.check().is_ok())
             && (0..self.integrations.len()).all(integration_once)
             && self.profiles.contains(&ProfileName::default())
@@ -213,6 +316,13 @@ impl Workspace {
     }
 }
 
+/// Whether the session is the one for the role.
+fn is_of(session: &Session, id: IntegrationId, role: &AccountRole) -> bool {
+    matches!(&session.kind, SessionKind::SingleSignOn { integration, account_id, role: name }
+        if *integration == id && *account_id == role.account_id && *name == role.role)
+}
+
+const NO_INTEGRATION: Error = Error::WrongInput("There is no such integration");
 const NO_SESSION: Error = Error::WrongInput("There is no such session");
 const NO_PROFILE: Error = Error::WrongInput("There is no such profile");
 
@@ -451,5 +561,160 @@ mod tests {
         workspace.delete_profile(&name("b")).unwrap();
         assert!(workspace.session(id).unwrap().profile.is_default());
         assert_eq!(workspace.profiles(), [ProfileName::default()]);
+    }
+    /// Name of the account, its number, role.
+    fn roles(roles: &[(&str, &str, &str)]) -> Vec<AccountRole> {
+        let role = |&(name, id, role): &(&str, &str, &str)| AccountRole {
+            account_name: name.into(),
+            account_id: id.into(),
+            role: role.into(),
+        };
+        roles.iter().map(role).collect()
+    }
+
+    const SHOP: &str = "111122223333";
+    const DATA: &str = "444455556666";
+
+    fn company(workspace: &mut Workspace) -> IntegrationId {
+        let url = "https://example.awsapps.com/start";
+        let added = workspace.add_integration("Example Corp".into(), url, "eu-west-1".into());
+        added.unwrap()
+    }
+
+    /// Alias, role, profile, region, pin.
+    fn shown(workspace: &Workspace) -> Vec<String> {
+        let sessions = workspace.sessions().iter();
+        let line = |s: &Session| {
+            let role = crate::list::Column::Role.text(s);
+            let pin = if s.pinned { " pinned" } else { "" };
+            format!("{} {role} {} {}{pin}", s.alias, s.profile, s.region)
+        };
+        sessions.map(line).collect()
+    }
+
+    /// Gives the first session a profile, a region and a pin.
+    fn set(workspace: &mut Workspace) -> SessionId {
+        workspace.add_profile(name("shop-prod")).unwrap();
+        let mut session = workspace.sessions()[0].clone();
+        session.profile = name("shop-prod");
+        session.region = "ap-southeast-1".into();
+        session.pinned = true;
+        workspace.change_session(session.clone()).unwrap();
+        session.id()
+    }
+
+    #[test]
+    fn a_first_sync_makes_a_session_of_every_role() {
+        let mut workspace = Workspace::default();
+        let (one, two) = (company(&mut workspace), company(&mut workspace));
+        let list = roles(&[
+            ("Shop", SHOP, "ReadOnly"),
+            ("Data", DATA, "Admin"),
+            ("Shop", SHOP, "Admin"),
+            ("Shop", SHOP, "Admin"),
+        ]);
+        assert_eq!(workspace.sync(one, &list), Ok(Vec::new()));
+        let expected = [
+            "Data Admin default us-east-1",
+            "Shop Admin default us-east-1",
+            "Shop ReadOnly default us-east-1",
+        ];
+        assert_eq!(shown(&workspace), expected);
+        // Another integration with the same start URL has its own.
+        workspace.sync(two, &list).unwrap();
+        assert_eq!(workspace.sessions().len(), 6);
+        assert!(workspace.is_sound());
+    }
+
+    #[test]
+    fn a_sync_keeps_what_the_person_set() {
+        let mut workspace = Workspace::default();
+        let (id, other) = (company(&mut workspace), company(&mut workspace));
+        let list = roles(&[("Shop", SHOP, "Admin"), ("Shop", SHOP, "ReadOnly")]);
+        workspace.sync(id, &list).unwrap();
+        workspace.sync(other, &list[..1]).unwrap();
+        let own = add(&mut workspace, "CI", "default");
+        let kept = set(&mut workspace);
+        let goes = workspace.sessions()[1].id();
+
+        let list = roles(&[("Data", DATA, "Admin"), ("Shop Production", SHOP, "Admin")]);
+        assert_eq!(workspace.sync(id, &list), Ok(vec![goes]));
+        assert_eq!(workspace.sessions()[0].id(), kept);
+        assert!(workspace.session(own).is_some());
+        let expected = [
+            "Shop Production Admin shop-prod ap-southeast-1 pinned",
+            "Shop Admin default us-east-1",
+            "CI  default eu-west-1",
+            "Data Admin default us-east-1",
+        ];
+        assert_eq!(shown(&workspace), expected);
+
+        // A deleted one returns, as new.
+        workspace.delete_session(kept).unwrap();
+        workspace.sync(id, &list).unwrap();
+        let last = "Shop Production Admin default us-east-1";
+        assert_eq!(shown(&workspace).last().unwrap(), last);
+
+        assert_eq!(workspace.sync(id, &[]).unwrap().len(), 2);
+        assert_eq!(workspace.sessions().len(), 2, "those of others");
+    }
+
+    #[test]
+    fn a_logout_remembers_for_the_next_sync() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        let list = roles(&[("Shop", SHOP, "Admin"), ("Shop", SHOP, "ReadOnly")]);
+        let change = |w: &mut Workspace| {
+            let id = company(w);
+            w.sync(id, &list)?;
+            set(w);
+            assert_eq!(w.forget_sessions(id)?.len(), 2);
+            assert!(w.sessions().is_empty());
+            // Once more forgets nothing.
+            assert!(w.forget_sessions(id)?.is_empty());
+            Ok(id)
+        };
+        let id = store.change(change).unwrap();
+        let again = Store::open(folder.path()).unwrap();
+        assert_eq!(again.workspace(), store.workspace());
+
+        let after = |change: &dyn Fn(&mut Workspace)| {
+            let mut workspace = again.workspace().clone();
+            change(&mut workspace);
+            assert!(workspace.is_sound());
+            workspace.sync(id, &list).unwrap();
+            assert!(workspace.integrations()[0].remembered.is_empty());
+            shown(&workspace)
+        };
+        let second = "Shop ReadOnly default us-east-1";
+        let first = "Shop Admin shop-prod ap-southeast-1 pinned";
+        assert_eq!(after(&|_| {}), [first, second]);
+        let renamed = after(&|w| w.rename_profile(&name("shop-prod"), name("x")).unwrap());
+        assert_eq!(renamed, ["Shop Admin x ap-southeast-1 pinned", second]);
+        let deleted = after(&|w| w.delete_profile(&name("shop-prod")).unwrap());
+        assert_eq!(
+            deleted,
+            ["Shop Admin default ap-southeast-1 pinned", second]
+        );
+    }
+
+    #[test]
+    fn an_integration_is_renamed_and_deleted() {
+        let mut workspace = Workspace::default();
+        let (id, other) = (company(&mut workspace), company(&mut workspace));
+        let list = roles(&[("Shop", SHOP, "Admin")]);
+        workspace.sync(id, &list).unwrap();
+        workspace.sync(other, &list).unwrap();
+        assert!(workspace.rename_integration(id, " ".into()).is_err());
+        workspace.rename_integration(id, "Labs".into()).unwrap();
+        assert_eq!(workspace.integration(id).unwrap().alias, "Labs");
+        assert_eq!(workspace.sessions().len(), 2);
+
+        let gone = workspace.delete_integration(id).unwrap();
+        assert_eq!(gone.len(), 1);
+        assert!(workspace.integration(id).is_none());
+        assert_eq!(workspace.sessions()[0].integration(), Some(other));
+        assert!(workspace.delete_integration(id).is_err());
+        assert!(workspace.sync(id, &list).is_err());
     }
 }

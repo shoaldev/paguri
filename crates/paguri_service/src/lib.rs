@@ -1,5 +1,6 @@
 //! Runs the sessions. It owns the state; the window and the tray send commands and read events.
 
+mod integrations;
 pub mod keychain;
 mod sessions;
 pub mod sso;
@@ -11,14 +12,17 @@ use std::thread::JoinHandle;
 use std::time::SystemTime;
 
 use paguri_core::aws_files::{Agreement, Paths, Question};
-use paguri_core::integration::Integration;
+use paguri_core::integration::{Integration, IntegrationId};
 use paguri_core::keys::Keys;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Session, SessionId, SessionKind, State};
 use paguri_core::workspace::{Store, Workspace};
 use tokio::sync::mpsc;
 
+pub use paguri_aws::Code;
 pub use sessions::Runner;
+
+use crate::sso::Sso;
 
 pub type KeysFuture = Pin<Box<dyn Future<Output = Result<Keys, Error>> + Send>>;
 /// Gets keys for a session: `sso::Sso::source`, or what a test answers.
@@ -29,17 +33,33 @@ pub struct Config {
     pub folder: PathBuf,
     pub paths: Paths,
     pub source: Source,
+    /// Logs in to the integrations and lists their roles.
+    pub sso: Sso,
     /// The clock of the system; tests pass their own.
     pub now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Command {
+    /// Logs in, adds it as soon as AWS has given a code, and syncs.
     AddIntegration {
         alias: String,
         start_url: String,
         region: String,
     },
+    RenameIntegration {
+        integration: IntegrationId,
+        alias: String,
+    },
+    /// Brings every account and role in as sessions; logs in first if needed.
+    Sync(IntegrationId),
+    /// Also when the person is still logged in; then syncs.
+    LogIn(IntegrationId),
+    /// The one that waits for the person, and those behind it.
+    CancelLogIn,
+    /// Removes the sessions and remembers what the person set for them.
+    LogOut(IntegrationId),
+    DeleteIntegration(IntegrationId),
     AddSession {
         alias: String,
         kind: SessionKind,
@@ -78,15 +98,63 @@ pub enum Event {
         by: SessionId,
         profile: ProfileName,
     },
+    /// The login cannot be extended, and sessions of it are active.
+    LoginEnds {
+        integration: IntegrationId,
+        ends_at: SystemTime,
+        active: usize,
+    },
+    /// Never without a session that stopped.
+    LoginEnded {
+        integration: IntegrationId,
+        stopped: Vec<SessionId>,
+    },
+    /// After a sync: AWS has none for this person.
+    NoRoles(IntegrationId),
     Failed {
-        session: Option<SessionId>,
+        about: About,
         error: Error,
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About {
+    Nothing,
+    Session(SessionId),
+    Integration(IntegrationId, Step),
+    /// It was not added.
+    NewIntegration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    LogIn,
+    Sync,
+    LogOut,
+}
+
+/// Not saved: the keychain knows who is logged in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    LoggedOut,
+    LoggedIn,
+    /// Logs in, or waits for its turn to; syncs; logs out.
+    Busy,
+}
+
+/// The login that waits for the person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    /// None: the one that is being added.
+    pub integration: Option<IntegrationId>,
+    /// None until AWS has given it. The caller opens its address.
+    pub code: Option<Code>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
-    pub integrations: Vec<Integration>,
+    pub integrations: Vec<(Integration, Link)>,
+    pub login: Option<Waiting>,
     pub sessions: Vec<(Session, State)>,
     pub profiles: Vec<ProfileName>,
     pub default_region: String,

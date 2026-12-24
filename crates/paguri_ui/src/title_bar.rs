@@ -8,9 +8,11 @@ use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, px,
 };
 
+use paguri_service::Link;
+
 use crate::assets::{Icon, icon, mark};
 use crate::theme::{self, color};
-use crate::widgets::{divider, icon_button, on_click};
+use crate::widgets::{divider, icon_button, icon_button_with, on_click, turning};
 use crate::window::MainWindow;
 
 /// Whether the system's own buttons lie over the left of the bar.
@@ -94,11 +96,26 @@ impl MainWindow {
             .child(div().flex_1())
             .child(icon_button("filter", "Filter", Icon::Filter, 16., None))
             .child(self.search_field(cx))
-            .child(icon_button("sync", "Sync", Icon::Sync, 16., None))
+            .child(self.sync_button(cx))
             .child(div().flex_1())
             .child(icon_button("options", "Options", Icon::Settings, 16., None))
             .when(!BUTTONS_AT_THE_LEFT, |d| d.child(divider()))
     }
+
+    /// For every integration, also those that are logged out.
+    fn sync_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let links = self.snapshot.as_ref().map_or(&[][..], |s| &s.integrations);
+        let busy = links.iter().any(|(_, link)| *link == Link::Busy);
+        let shown = if busy {
+            turning(Icon::Sync, 16., theme::MUTED).into_any_element()
+        } else {
+            icon(Icon::Sync, 16., theme::MUTED).into_any_element()
+        };
+        let view = cx.entity();
+        let press = on_click(move |_, cx| view.read(cx).sync_all());
+        icon_button_with("sync", "Sync", shown, press.filter(|_| !links.is_empty()))
+    }
+
     fn search_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let name = "Search session";
         let input = Input::new(&self.search)

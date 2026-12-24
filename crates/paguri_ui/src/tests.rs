@@ -1,5 +1,9 @@
-//! The user stories of 004 in a window without a display, with a real service, an AWS that the
+//! The user stories of 004 and 005 in a window without a display, with a real service, an AWS that the
 //! test answers for, and everything on disk in a temporary folder.
+
+// The stand-in for AWS is that of the service's own tests.
+#[path = "../../paguri_service/tests/common/mod.rs"]
+mod common;
 
 use std::fs;
 use std::path::PathBuf;
@@ -9,17 +13,22 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, TestAppContext, Window,
+    AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, SystemNotificationResponse,
+    TestAppContext, Window,
 };
 use paguri_core::aws_files::Paths;
+use paguri_core::integration::IntegrationId;
 use paguri_core::keys::Keys;
 use paguri_core::layout::Layout;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Session, SessionKind, State};
 use paguri_core::workspace::Store;
-use paguri_service::{Commands, Config, Error, prepare};
+use paguri_service::{Command, Commands, Config, Error, prepare};
 use tokio::sync::{mpsc, oneshot};
 
+use common::{Aws, HOUR, Person};
+
+use crate::integration_form::Form;
 use crate::theme;
 use crate::window::{MainWindow, bind_keys};
 
@@ -43,6 +52,14 @@ struct Harness<'a> {
     /// The service runs here, only while the test lets it.
     runtime: tokio::runtime::Runtime,
     folder: tempfile::TempDir,
+    aws: Aws,
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    let mut builder = tokio::runtime::Builder::new_current_thread();
+    // Its clock goes on only while a test waits.
+    let builder = builder.enable_time().start_paused(true);
+    builder.build().unwrap()
 }
 
 fn workspace(folder: &std::path::Path, samples: &[Sample]) {
@@ -79,6 +96,22 @@ impl<'a> Harness<'a> {
     }
 
     fn with(cx: &'a mut TestAppContext, samples: &[Sample], credentials: &str) -> Self {
+        Self::with_login(cx, samples, credentials, HOUR)
+    }
+
+    /// A login lasts `life` seconds.
+    fn with_login(
+        cx: &'a mut TestAppContext,
+        samples: &[Sample],
+        credentials: &str,
+        life: u64,
+    ) -> Self {
+        let runtime = runtime();
+        let aws = {
+            let _inside = runtime.enter();
+            Aws::new(life, false)
+        };
+        let clock = aws.clock.clone();
         let folder = tempfile::tempdir().unwrap();
         workspace(&folder.path().join("paguri"), samples);
         fs::create_dir(folder.path().join(".aws")).unwrap();
@@ -92,13 +125,10 @@ impl<'a> Harness<'a> {
                 asked.send((session, reply)).unwrap();
                 Box::pin(async move { answer.await.unwrap_or(Err(refused())) })
             }),
-            now: Arc::new(SystemTime::now),
+            sso: aws.sso(),
+            now: Arc::new(move || clock.now()),
         };
         let (commands, runner) = prepare(config).unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
         runtime.spawn(runner.run());
         let data = folder.path().join("paguri");
         let (window, view) = open(cx, Ok(commands), data);
@@ -109,6 +139,7 @@ impl<'a> Harness<'a> {
             requests,
             runtime,
             folder,
+            aws,
         };
         harness.settle();
         harness
@@ -118,11 +149,9 @@ impl<'a> Harness<'a> {
     fn settle(&mut self) {
         for _ in 0..3 {
             self.cx.run_until_parked();
-            self.runtime.block_on(async {
-                for _ in 0..20 {
-                    tokio::task::yield_now().await;
-                }
-            });
+            // The keychain works on other threads; the clock stands still until they are done.
+            self.runtime
+                .block_on(async { tokio::time::sleep(Duration::from_millis(1)).await });
         }
         self.cx.run_until_parked();
         draw(self.cx, self.window);
@@ -210,6 +239,49 @@ impl<'a> Harness<'a> {
         self.act(|w, cx| w.notifications(cx).len())
     }
 
+    /// Lets time go by for the service and AWS.
+    fn wait(&mut self, time: Duration) {
+        self.runtime
+            .block_on(async { tokio::time::sleep(time).await });
+        self.settle();
+    }
+
+    /// The person answers in the browser.
+    fn browser(&mut self, person: Person) {
+        self.aws.change(|aws| aws.person = person);
+        self.wait(Duration::from_secs(3));
+        // The dialog leaves.
+        self.later(Duration::from_secs(1));
+    }
+
+    fn form(&mut self) -> Option<Entity<Form>> {
+        self.view.read_with(self.cx, |v, _| {
+            v.form.as_ref().map(|(_, form)| form.clone())
+        })
+    }
+
+    fn integration_id(&mut self) -> IntegrationId {
+        self.view.read_with(self.cx, |v, _| {
+            let (integration, _) = &v.snapshot.as_ref().unwrap().integrations[0];
+            integration.id()
+        })
+    }
+
+    /// The person presses something in a notification of the system.
+    fn respond(&mut self, tag: &str, action: Option<&'static str>) {
+        self.cx
+            .simulate_system_notification_response(SystemNotificationResponse {
+                tag: tag.to_owned().into(),
+                action_id: action.map(Into::into),
+            });
+        self.settle();
+    }
+
+    /// Opens the menu of Example Corp.
+    fn integration_menu(&mut self, state: &str) {
+        self.click(&format!("Example Corp, {state}"));
+    }
+
     fn later(&mut self, time: Duration) {
         self.cx.background_executor.advance_clock(time);
         self.settle();
@@ -229,6 +301,7 @@ fn open(
         gpui_kit::init(cx);
         theme::install(cx);
         bind_keys(cx);
+        cx.set_app_identity("dev.coris.paguri", "Paguri");
         // Animations follow the clock of the computer, not that of the test.
         cx.set_reduce_motion(true);
     });
@@ -491,19 +564,22 @@ fn tab_goes_through_what_works(cx: &mut TestAppContext) {
         stops.push(now);
         app.press("tab");
     }
-    // Sidebar button, search, two sections, five column names, table, start, pin, delete.
-    assert_eq!(stops.len(), 13);
+    // Sidebar button, sync, search, two sections, +, one integration, Add Integration, five column
+    // names, table, start, pin, delete.
+    assert_eq!(stops.len(), 17);
 }
 
 #[gpui_kit::test]
 fn a_column_name_and_a_section_by_keyboard(cx: &mut TestAppContext) {
     let mut app = Harness::new(cx);
-    app.press("secondary-f tab");
+    // Over Sync.
+    app.press("secondary-f tab tab");
     app.press("tab enter");
     assert_eq!(app.rows(), ["Billing Audit"], "Pinned");
     app.press("shift-tab space");
     assert_eq!(app.rows().len(), 4);
-    app.press("tab tab tab enter");
+    // Over Pinned, +, the integration and Add Integration.
+    app.press("tab tab tab tab tab tab enter");
     assert_eq!(app.rows()[0], "Billing Audit", "sorted by the first column");
 }
 
@@ -530,8 +606,10 @@ fn an_error_stays_until_it_is_closed(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_warning_leaves(cx: &mut TestAppContext) {
     let mut app = Harness::new(cx);
-    app.act(|w, cx| w.double_click(("row", 0usize), cx));
-    app.answer(Err(paguri_aws::Error::NotSignedIn.into()));
+    app.aws.change(|aws| aws.person = Person::Waits);
+    app.click("Sync");
+    // Nobody answers.
+    app.wait(Duration::from_secs(660));
     assert_eq!(app.messages(), 1);
     app.later(Duration::from_secs(6));
     app.later(Duration::from_secs(1));
@@ -571,4 +649,296 @@ fn the_sidebar_is_kept(cx: &mut TestAppContext) {
         assert!(w.try_find_by_label("Show sidebar").is_some());
     });
     checked.unwrap();
+}
+
+// 005, story 1: add an integration.
+
+const PAGE: &str = "https://example.awsapps.com/start/#/device";
+
+fn fill_form(app: &mut Harness, alias: &str, url: &str) {
+    app.type_text(alias);
+    app.press("tab");
+    app.type_text(url);
+}
+
+#[gpui_kit::test]
+fn adds_an_integration(cx: &mut TestAppContext) {
+    let mut app = Harness::with(cx, &[], "");
+    app.aws.change(|aws| aws.person = Person::Waits);
+    app.act(|w, cx| w.click("first-integration", cx));
+    assert!(app.has("Add New Integration"));
+    fill_form(
+        &mut app,
+        "Example Labs",
+        "https://example.awsapps.com/start/#/",
+    );
+    app.press("enter");
+    assert!(app.form().is_none(), "the login window took its place");
+    assert!(app.act(|w, _| w.try_find("log-in").is_some()));
+    assert_eq!(app.cx.opened_url().as_deref(), Some(PAGE));
+    assert!(app.has("Example Labs, busy"));
+
+    app.browser(Person::Allows);
+    assert!(app.act(|w, _| w.try_find("log-in").is_none()));
+    assert_eq!(app.rows(), ["Shop Production ReadOnlyAccess"]);
+    assert!(app.has("Example Labs, logged in"));
+    assert_eq!(app.messages(), 0);
+}
+
+#[gpui_kit::test]
+fn the_form_says_what_is_wrong(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.act(|w, cx| w.within("sidebar-lines").click("add-integration", cx));
+    app.press("enter");
+    let wrong = |app: &mut Harness| {
+        let form = app.form().expect("the form");
+        form.read_with(app.cx, |f, _| (f.wrong_alias.clone(), f.wrong_url.clone()))
+    };
+    let (alias, url) = wrong(&mut app);
+    assert!(alias.is_some() && url.is_some());
+    fill_form(&mut app, "Example Labs", "http://example.com");
+    assert_eq!(wrong(&mut app), (None, None), "goes when the field changes");
+    app.click("Add integration");
+    let (alias, url) = wrong(&mut app);
+    assert!(alias.is_none() && url.is_some());
+    assert_eq!(app.aws.asked_for(""), 0, "AWS was not asked");
+}
+
+#[gpui_kit::test]
+fn a_wrong_portal_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.aws.change(|aws| aws.portal = false);
+    app.act(|w, cx| w.within("sidebar-lines").click("add-integration", cx));
+    fill_form(
+        &mut app,
+        "Example Labs",
+        "https://example.awsapps.com/start",
+    );
+    app.press("enter");
+    let form = app.form().expect("it stays");
+    form.read_with(app.cx, |form, cx| {
+        let text = "No portal at this address. Check the URL and the region.";
+        assert_eq!(form.wrong_url.as_deref(), Some(text));
+        assert_eq!(form.alias.read(cx).value(), "Example Labs");
+        assert!(!form.busy);
+    });
+    app.aws.change(|aws| {
+        aws.portal = true;
+        aws.online = false;
+    });
+    app.press("enter");
+    app.wait(Duration::from_secs(60));
+    form.read_with(app.cx, |form, _| {
+        assert!(form.wrong_url.is_none() && form.problem.is_some());
+    });
+    app.press("escape");
+    app.later(Duration::from_secs(1));
+    assert!(app.form().is_none());
+    assert!(!app.has("Example Labs, logged out"));
+    assert_eq!(app.messages(), 0);
+}
+
+#[gpui_kit::test]
+fn a_login_can_be_cancelled_and_denied(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.aws.change(|aws| aws.person = Person::Waits);
+    app.click("Sync");
+    assert!(app.act(|w, _| w.try_find("log-in").is_some()));
+    app.press("escape");
+    app.later(Duration::from_secs(1));
+    assert!(app.act(|w, _| w.try_find("log-in").is_none()));
+    assert!(app.has("Example Corp, logged out"));
+    assert_eq!(app.messages(), 0, "the person knows");
+
+    app.click("Sync");
+    app.click("Open the page again");
+    assert!(app.act(|w, _| w.try_find("log-in").is_some()));
+    app.browser(Person::Denies);
+    assert!(app.act(|w, _| w.try_find("log-in").is_none()));
+    assert_eq!(app.messages(), 1);
+}
+
+// 005, story 2: sync.
+
+#[gpui_kit::test]
+fn sync_needs_an_integration(cx: &mut TestAppContext) {
+    let mut app = Harness::with(cx, &[], "");
+    let id = app.integration_id();
+    app.view
+        .read_with(app.cx, |v, _| v.send(Command::DeleteIntegration(id)));
+    app.settle();
+    app.click("Sync");
+    assert_eq!(app.aws.asked_for(""), 0);
+}
+
+#[gpui_kit::test]
+fn the_menu_of_an_integration_by_keyboard(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    // Over Sync, two sections and +.
+    app.press("secondary-f tab tab tab tab tab");
+    for key in ["enter", "space", "shift-f10", "menu"] {
+        app.press(key);
+        assert!(app.has("Logout"), "{key}");
+        app.press("escape");
+        assert!(!app.has("Logout"), "{key}");
+    }
+    app.press("shift-f10 down enter");
+    app.browser(Person::Allows);
+    assert!(app.has("Example Corp, logged in"));
+    let samples = "those of the workspace are not in AWS";
+    assert_eq!(app.rows().len(), 2, "{samples}");
+    app.press("enter");
+    assert!(app.has("Logout"), "the focus is where it was");
+}
+
+#[gpui_kit::test]
+fn a_sync_that_failed_says_so(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Sync");
+    app.browser(Person::Allows);
+    app.aws.change(|aws| aws.online = false);
+    let rows = app.rows();
+    app.click("Sync");
+    app.wait(Duration::from_secs(60));
+    assert_eq!(app.messages(), 1);
+    assert_eq!(app.rows(), rows);
+}
+
+// 005, story 3: the end of a login.
+
+#[gpui_kit::test]
+fn a_start_logs_in(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.aws.change(|aws| {
+        aws.person = Person::Waits;
+        aws.roles = vec![("Shop", common::ACCOUNT, "ReadOnly")];
+    });
+    app.act(|w, cx| w.double_click(("row", 0usize), cx));
+    app.answer(Err(paguri_aws::Error::NotSignedIn.into()));
+    assert!(app.act(|w, _| w.try_find("log-in").is_some()));
+    assert_eq!(app.messages(), 0);
+    app.browser(Person::Allows);
+    app.answer(Ok(()));
+    assert_eq!(app.state("ReadOnly"), State::Active);
+}
+
+/// One session is active and the login has ten minutes left.
+fn login_ends<'a>(cx: &'a mut TestAppContext) -> Harness<'a> {
+    let mut app = Harness::with_login(cx, &SAMPLES, "", 600);
+    app.aws
+        .change(|aws| aws.roles = vec![("Shop", common::ACCOUNT, "ReadOnly")]);
+    app.click("Sync");
+    app.browser(Person::Allows);
+    let row = app.rows().iter().position(|r| r == "Shop ReadOnly");
+    app.act(|w, cx| w.double_click(("row", row.unwrap()), cx));
+    app.answer(Ok(()));
+    // The service looks at the clock from time to time.
+    app.wait(Duration::from_secs(10));
+    app
+}
+
+#[gpui_kit::test]
+fn says_when_a_login_ends(cx: &mut TestAppContext) {
+    let mut app = login_ends(cx);
+    let tag = format!("login-{}", app.integration_id().number());
+    let shown = app.cx.shown_system_notifications();
+    let [shown] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(shown.tag, tag);
+    let title = shown.title.to_string();
+    assert!(title.starts_with("Example Corp: login ends at "), "{title}");
+    assert_eq!(shown.body, "1 active session will stop.");
+    assert_eq!(app.messages(), 1);
+    app.later(Duration::from_secs(60));
+    assert_eq!(app.messages(), 1, "it stays");
+
+    // The first login had nothing to take back, but it does not know that.
+    let before = app.cx.dismissed_system_notifications().len();
+    // A login that is cancelled takes nothing away, one that works does.
+    app.aws.change(|aws| aws.person = Person::Waits);
+    app.respond(&tag, Some("later"));
+    assert!(app.act(|w, _| w.try_find("log-in").is_none()));
+    app.respond(&tag, Some("log-in"));
+    assert!(app.act(|w, _| w.try_find("log-in").is_some()));
+    app.press("escape");
+    app.later(Duration::from_secs(1));
+    assert_eq!(app.messages(), 1);
+    assert_eq!(app.cx.dismissed_system_notifications().len(), before);
+    app.aws.change(|aws| aws.life = HOUR);
+    app.respond(&tag, Some("log-in"));
+    app.browser(Person::Allows);
+    app.later(Duration::from_secs(1));
+    assert_eq!(app.messages(), 0);
+    assert_eq!(app.cx.dismissed_system_notifications().len(), before + 1);
+    assert!(app.cx.delivered_system_notifications().is_empty());
+    assert_eq!(app.state("ReadOnly"), State::Active);
+}
+
+#[gpui_kit::test]
+fn says_that_a_login_ended(cx: &mut TestAppContext) {
+    let mut app = login_ends(cx);
+    app.wait(Duration::from_secs(660));
+    assert_eq!(app.state("ReadOnly"), State::Inactive);
+    assert!(app.has("Example Corp, logged out"));
+    let shown = app.cx.shown_system_notifications();
+    let last = shown.last().unwrap();
+    assert_eq!(last.title, "Example Corp: login ended");
+    assert_eq!(last.body, "Shop stopped.");
+    app.later(Duration::from_secs(1));
+    assert_eq!(app.messages(), 1, "in place of the one before");
+    app.aws.change(|aws| aws.person = Person::Waits);
+    app.click("Log in");
+    assert!(app.act(|w, _| w.try_find("log-in").is_some()));
+}
+
+// 005, story 4: rename and leave.
+
+#[gpui_kit::test]
+fn renames_an_integration(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.integration_menu("logged out");
+    app.click("Edit");
+    assert!(app.has("Edit Integration"));
+    app.press("secondary-a");
+    app.type_text("Example Labs");
+    app.press("enter");
+    app.later(Duration::from_secs(1));
+    assert!(app.form().is_none());
+    assert!(app.has("Example Labs, logged out"));
+    assert_eq!(app.aws.asked_for(""), 0);
+}
+
+#[gpui_kit::test]
+fn logs_out_and_back_in(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Sync");
+    app.browser(Person::Allows);
+    app.integration_menu("logged in");
+    app.click("Logout");
+    assert!(app.has("Example Corp, logged out"));
+    assert_eq!(app.rows(), ["CI User "], "only that of no integration");
+    app.click("Sync");
+    app.browser(Person::Allows);
+    assert_eq!(app.rows().len(), 2);
+    app.aws.change(|aws| aws.online = false);
+    app.integration_menu("logged in");
+    app.click("Logout");
+    app.wait(Duration::from_secs(60));
+    assert_eq!(app.messages(), 1, "AWS was not told");
+}
+
+#[gpui_kit::test]
+fn deleting_an_integration_asks_first(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    for (button, left) in [("Cancel", 4), ("Delete", 1)] {
+        app.integration_menu("logged out");
+        app.click("Delete");
+        assert!(app.has("Delete Example Corp?"));
+        assert!(app.view.read_with(app.cx, |v, _| v.menu.is_none()));
+        app.click(button);
+        app.later(Duration::from_secs(1));
+        assert_eq!(app.rows().len(), left);
+    }
+    assert!(!app.has("Example Corp, logged out"));
 }

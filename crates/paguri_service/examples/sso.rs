@@ -8,14 +8,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use paguri_aws::{Client, Error as AwsError};
+use paguri_aws::Client;
 use paguri_core::aws_files::Paths;
 use paguri_core::integration::{Integration, clean_start_url};
+use paguri_core::list::Column;
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{SessionId, SessionKind, State};
+use paguri_core::session::{SessionId, State};
 use paguri_service::keychain::SystemKeychain;
 use paguri_service::sso::Sso;
-use paguri_service::{Command, Config, Event, Service, Snapshot};
+use paguri_service::{Command, Config, Event, Link, Service, Snapshot};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -58,6 +59,7 @@ fn run() -> Result<()> {
             &home,
         ),
         source: sso.source(),
+        sso: sso.clone(),
         now: Arc::new(SystemTime::now),
     })?;
     let mut app = App {
@@ -87,11 +89,20 @@ impl App {
         region: &str,
         profile: ProfileName,
     ) -> Result<()> {
-        let (integration, snapshot) = self.integration(start_url, region)?;
+        let (integration, added) = self.integration(start_url, region)?;
         if sign_out {
             self.runtime.block_on(self.sso.sign_out(&integration))?;
             println!("Signed out.");
             return Ok(());
+        }
+        if !added {
+            let commands = self.service.commands();
+            commands.send(Command::Sync(integration.id()));
+        }
+        let snapshot = self.synced(start_url, region)?;
+        if let Some(login) = self.runtime.block_on(self.sso.login(&integration))? {
+            let answer = if login.extends { "yes" } else { "no" };
+            println!("Signed in. It can be extended: {answer}");
         }
         let session = self.choose(&integration, &snapshot, profile)?;
         self.start(session)?;
@@ -99,22 +110,40 @@ impl App {
         Ok(())
     }
 
-    /// The one of an earlier run, or a new one; and the state.
-    fn integration(&mut self, start_url: &str, region: &str) -> Result<(Integration, Snapshot)> {
-        let find = |snapshot: Snapshot| {
-            let mut all = snapshot.integrations.iter();
-            let found = all.find(|i| i.start_url == start_url && i.region == region);
-            Some((found.cloned()?, snapshot))
-        };
-        if let Some(found) = find(self.changed()?) {
-            return Ok(found);
+    /// The one of an earlier run, or a new one, which logs in and syncs by itself. Says which.
+    fn integration(&mut self, start_url: &str, region: &str) -> Result<(Integration, bool)> {
+        if let Some((found, _)) = find(&self.changed()?, start_url, region) {
+            return Ok((found, false));
         }
-        let added = self.send(Command::AddIntegration {
+        self.service.commands().send(Command::AddIntegration {
             alias: start_url.into(),
             start_url: start_url.into(),
             region: region.into(),
-        })?;
-        find(added).ok_or_else(|| "The integration was not added".into())
+        });
+        loop {
+            let snapshot = self.changed()?;
+            show(&snapshot);
+            if let Some((added, _)) = find(&snapshot, start_url, region) {
+                return Ok((added, true));
+            }
+        }
+    }
+
+    /// Waits for the end of the login and the sync.
+    fn synced(&mut self, start_url: &str, region: &str) -> Result<Snapshot> {
+        let mut busy = false;
+        loop {
+            let snapshot = self.changed()?;
+            let link = find(&snapshot, start_url, region).map(|(_, link)| link);
+            if link == Some(Link::Busy) {
+                if !busy || snapshot.login.is_some() {
+                    show(&snapshot);
+                }
+                busy = true;
+            } else if link == Some(Link::LoggedIn) && !snapshot.sessions.is_empty() {
+                return Ok(snapshot);
+            }
+        }
     }
 
     fn choose(
@@ -123,76 +152,39 @@ impl App {
         snapshot: &Snapshot,
         profile: ProfileName,
     ) -> Result<SessionId> {
-        let roles = match self.runtime.block_on(self.sso.roles(integration)) {
-            Err(paguri_service::Error::Aws(AwsError::NotSignedIn)) => {
-                self.sign_in(integration)?;
-                self.runtime.block_on(self.sso.roles(integration))?
-            }
-            roles => roles?,
-        };
-        if roles.is_empty() {
-            return Err("No account is assigned to you yet. Ask your AWS administrator".into());
-        }
-        for (index, role) in roles.iter().enumerate() {
+        let sessions = snapshot.sessions.iter().map(|(session, _)| session);
+        let of_integration = sessions.filter(|s| s.integration() == Some(integration.id()));
+        let sessions: Vec<_> = of_integration.collect();
+        for (index, session) in sessions.iter().enumerate() {
             let number = index + 1;
-            println!(
-                "{number:4}  {}  {}  {}",
-                role.account_id, role.account_name, role.role
-            );
+            let role = Column::Role.text(session);
+            println!("{number:4}  {}  {role}", session.alias);
         }
         let number: usize = ask("Which role? ")?.parse()?;
-        let role = number.checked_sub(1).and_then(|i| roles.get(i));
-        let role = role.ok_or("There is no role with this number")?;
-
-        let kind = SessionKind::SingleSignOn {
-            integration: integration.id(),
-            account_id: role.account_id.clone(),
-            role: role.role.clone(),
-        };
-        let mut all = snapshot.sessions.iter();
-        if let Some((session, _)) = all.find(|(s, _)| s.kind == kind && s.profile == profile) {
-            return Ok(session.id());
-        }
+        let session = number.checked_sub(1).and_then(|i| sessions.get(i));
+        let mut session = (*session.ok_or("There is no role with this number")?).clone();
         if !snapshot.profiles.contains(&profile) {
             self.send(Command::AddProfile(profile.clone()))?;
         }
-        let snapshot = self.send(Command::AddSession {
-            alias: role.account_name.clone(),
-            kind,
-            profile,
-            region: integration.region.clone(),
-        })?;
-        let (session, _) = snapshot.sessions.last().ok_or("There is no session")?;
-        Ok(session.id())
+        session.profile = profile;
+        session.region.clone_from(&integration.region);
+        let id = session.id();
+        self.send(Command::ChangeSession(session))?;
+        Ok(id)
     }
 
-    /// The state after the command, or why it failed.
-    fn send(&mut self, command: Command) -> Result<Snapshot> {
+    /// Waits until the command is done.
+    fn send(&mut self, command: Command) -> Result<()> {
         let commands = self.service.commands();
         commands.send(command);
         // A new listener gets the state once the command is done.
         let mut before = std::mem::replace(&mut self.events, commands.listen());
-        let snapshot = self.changed()?;
+        self.changed()?;
         while let Ok(event) = before.try_recv() {
             if let Event::Failed { error, .. } = event {
                 return Err(error.into());
             }
         }
-        Ok(snapshot)
-    }
-
-    fn sign_in(&self, integration: &Integration) -> Result<()> {
-        let extendable = self
-            .runtime
-            .block_on(self.sso.sign_in(integration, |code| {
-                println!("The page has to show this code: {}", code.code);
-                println!("{}", code.url);
-                if open::that_detached(&code.url).is_err() {
-                    println!("The browser did not open. Open the address above.");
-                }
-            }))?;
-        let answer = if extendable { "yes" } else { "no" };
-        println!("Signed in. It can be extended: {answer}");
         Ok(())
     }
 
@@ -240,8 +232,27 @@ impl App {
     fn event(&mut self) -> Result<Event> {
         match self.events.blocking_recv() {
             Some(Event::Failed { error, .. }) => Err(error.into()),
+            Some(Event::NoRoles(_)) => {
+                Err("No account is assigned to you yet. Ask your AWS administrator".into())
+            }
             Some(event) => Ok(event),
             None => Err("The service has stopped".into()),
+        }
+    }
+}
+
+fn find(snapshot: &Snapshot, start_url: &str, region: &str) -> Option<(Integration, Link)> {
+    let mut all = snapshot.integrations.iter();
+    let found = all.find(|(i, _)| i.start_url == start_url && i.region == region);
+    found.cloned()
+}
+
+fn show(snapshot: &Snapshot) {
+    if let Some(code) = snapshot.login.as_ref().and_then(|l| l.code.as_ref()) {
+        println!("The page has to show this code: {}", code.code);
+        println!("{}", code.url);
+        if open::that_detached(&code.url).is_err() {
+            println!("The browser did not open. Open the address above.");
         }
     }
 }

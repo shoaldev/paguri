@@ -54,6 +54,14 @@ impl Session {
         self.id
     }
 
+    /// None for a session that was made by hand.
+    pub fn integration(&self) -> Option<IntegrationId> {
+        match self.kind {
+            SessionKind::SingleSignOn { integration, .. } => Some(integration),
+            SessionKind::IamRoleChained | SessionKind::IamUser => None,
+        }
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
         if self.alias.trim().is_empty() {
             return Err(Error::WrongInput("A session needs an alias"));

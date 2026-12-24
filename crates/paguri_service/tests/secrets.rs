@@ -1,6 +1,8 @@
 //! SC-004: made-up keys go through every kind of error, every event and the workspace file, and none
 //! comes out.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -54,6 +56,7 @@ fn config(folder: &Path, during: Damage) -> Config {
                 Ok(Keys::new(value("id"), value("key"), value("token"), ends_at).unwrap())
             })
         }),
+        sso: common::Aws::new(0, false).sso(),
         now: Arc::new(SystemTime::now),
     }
 }

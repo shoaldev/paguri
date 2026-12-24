@@ -7,9 +7,9 @@ Terraform, sops or kustomize can use its named profile. It works like Leapp, is 
 [GPUI Kit](https://github.com/longbridge/gpui-kit), and belongs to the same family as
 [Coris](https://github.com/corisdev/coris).
 
-**Status:** sessions, the AWS files (002), AWS Single Sign-On (003) and the window (004) are built. The window
-cannot add an integration or a session yet (005, 007), so try it with
-[made-up ones](specs/004-main-window/quickstart.md). The order of work is in
+**Status:** the window signs in to AWS Single Sign-On, lists every role as a session and starts it (002 to 005).
+Named profiles, IAM sessions and the tray come next (006 to 008). To look around without an AWS account, use
+[made-up sessions](specs/005-integrations/quickstart.md). The order of work is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#milestones).
 
 The name comes from *Pagurus*, the hermit crab, which borrows a shell and moves to another.

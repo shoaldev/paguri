@@ -1,8 +1,6 @@
 //! The table of sessions and the menu of a row. Which rows it shows is decided in
 //! `paguri_core::list`.
 
-use std::time::Duration;
-
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column as TableColumn, DataTable, TableDelegate, TableState};
@@ -10,18 +8,18 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon as MenuIcon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, DismissEvent, Div, Entity,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TextRun, Transformation,
-    WeakEntity, Window, anchored, deferred, div, font, percentage, point, px,
+    AnyElement, App, ClickEvent, Context, DismissEvent, Div, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, TextRun, WeakEntity, Window, anchored,
+    deferred, div, font, point, px,
 };
 use paguri_core::list::{Column, Section, Sort};
 use paguri_core::session::{Session, SessionKind, State};
 
 use crate::assets::{Icon, aws, icon};
 use crate::theme::{self, TextSize as _, color};
-use crate::widgets::{button, icon_button, on_click, pressable};
-use crate::window::{MainWindow, pin_name, start_name};
+use crate::widgets::{button, icon_button, on_click, pressable, turning};
+use crate::window::{MainWindow, ShownMenu, pin_name, start_name};
 
 /// Before the columns with a name: the icon.
 const ICON: Pixels = px(50.);
@@ -322,13 +320,7 @@ impl Sessions {
         let (id, view) = (session.id(), self.view.clone());
         let shown: AnyElement = match state {
             State::Active => icon(Icon::Stop, 16., theme::GREEN).into_any_element(),
-            State::Pending => icon(Icon::Loading, 16., theme::PRIMARY)
-                .with_animation(
-                    "starting",
-                    Animation::new(Duration::from_secs(1)).repeat(),
-                    |icon, part| icon.with_transformation(Transformation::rotate(percentage(part))),
-                )
-                .into_any_element(),
+            State::Pending => turning(Icon::Loading, 16., theme::PRIMARY).into_any_element(),
             State::Inactive if selected => icon(Icon::Play, 16., theme::BRIGHT).into_any_element(),
             State::Inactive => div()
                 .size(px(24.))
@@ -405,14 +397,39 @@ impl MainWindow {
                 .item(item(pin, Icon::Pin, |v, id, _, _| v.toggle_pin(id)))
                 .item(item("Delete Session", Icon::Trash, Self::ask_to_delete))
         });
-        let closed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
-            this.menu = None;
-            this.focus_table(window, cx);
-            cx.notify();
+        let back = self.table.focus_handle(cx);
+        self.show_menu(menu, at, back, window, cx);
+    }
+
+    /// `back` gets the focus when it closes.
+    pub(crate) fn show_menu(
+        &mut self,
+        popup: Entity<PopupMenu>,
+        at: Point<Pixels>,
+        back: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let closed = cx.subscribe_in(&popup, window, |this, _, _: &DismissEvent, window, cx| {
+            this.close_menu(window, cx);
         });
-        window.focus(&menu.focus_handle(cx), cx);
-        self.menu = Some((menu, at, closed));
+        window.focus(&popup.focus_handle(cx), cx);
+        self.menu = Some(ShownMenu {
+            popup,
+            at,
+            back,
+            _closed: closed,
+        });
         cx.notify();
+    }
+
+    /// Call it before a dialog opens: the menu would take the focus from it, and the dialog gives
+    /// the focus back to where it was.
+    pub(crate) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.take() {
+            window.focus(&menu.back, cx);
+            cx.notify();
+        }
     }
 
     /// Below the selected row, for a menu that was not opened by the pointer.
@@ -428,11 +445,11 @@ impl MainWindow {
     }
 
     pub(crate) fn menu_layer(&self) -> Option<impl IntoElement> {
-        let (menu, at, _) = self.menu.as_ref()?;
+        let menu = self.menu.as_ref()?;
         let menu = anchored()
-            .position(*at)
+            .position(menu.at)
             .snap_to_window()
-            .child(menu.clone());
+            .child(menu.popup.clone());
         Some(deferred(menu).with_priority(1))
     }
 }
