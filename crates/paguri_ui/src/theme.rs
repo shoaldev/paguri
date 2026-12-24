@@ -18,6 +18,7 @@ pub const FOREGROUND: u32 = 0xabb2bf;
 pub const BRIGHT: u32 = 0xd7dae0;
 pub const MUTED: u32 = 0x9da5b4;
 pub const IDLE: u32 = 0x495162;
+pub const CYAN: u32 = 0x56b6c2;
 pub const PRIMARY: u32 = 0x61afef;
 pub const GREEN: u32 = 0x98c379;
 pub const YELLOW: u32 = 0xe5c07b;

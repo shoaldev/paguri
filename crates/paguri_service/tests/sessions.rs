@@ -73,6 +73,7 @@ impl App {
                 Box::pin(async move { answer.await.unwrap_or(Err(network())) })
             }),
             sso: common::Aws::new(0, false).sso(),
+            saml: common::saml(),
             now: Arc::new(move || start.0 + start.1.elapsed() + *ahead.lock().unwrap()),
         };
         let (commands, runner) = prepare(config).unwrap();
@@ -738,6 +739,7 @@ async fn a_newer_workspace_starts_nothing() {
         paths: Paths::new(None, None, folder.path()),
         source: Arc::new(|_, _| Box::pin(async { Err(network()) })),
         sso: common::Aws::new(0, false).sso(),
+        saml: common::saml(),
         now: Arc::new(SystemTime::now),
     };
     let error = prepare(config).err().unwrap();
@@ -763,6 +765,7 @@ fn shutting_down_stops_every_session() {
             })
         }),
         sso: common::Aws::new(0, false).sso(),
+        saml: common::saml(),
         now: Arc::new(SystemTime::now),
     })
     .unwrap();

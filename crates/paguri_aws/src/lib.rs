@@ -1,6 +1,7 @@
 //! Calls to AWS. Its library stays in here: what goes in and comes out are our own types.
 
 mod portal;
+mod saml;
 mod sign_in;
 #[cfg(feature = "stand-in")]
 pub mod stand_in;
@@ -12,12 +13,16 @@ use aws_sdk_sso::config::timeout::TimeoutConfig;
 use aws_sdk_sso::config::{AppName, BehaviorVersion, Region, SharedHttpClient};
 use aws_sdk_sso::error::{ProvideErrorMetadata, SdkError};
 
+pub use saml::LoginResponse;
 pub use sign_in::{Code, SignIn};
 
 /// What AWS and the person see.
 const NAME: &str = "Paguri";
 /// Of one try; without it an answer that never comes is waited for.
 const LONGEST_TRY: Duration = Duration::from_secs(30);
+
+const NO_LONGER: Error =
+    Error::WrongInput("The keys have ended already. Check the clock of this computer");
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -34,6 +39,14 @@ pub enum Error {
     NoNetwork,
     #[error("AWS is busy. Try again in a moment")]
     SlowedDown,
+    #[error(
+        "The identity provider or the role does not accept it. Check both with your administrator"
+    )]
+    LoginRefused,
+    #[error("Check the clock of this computer, then start again")]
+    LoginTooOld,
+    #[error("This region is not switched on for the account. Choose another region")]
+    RegionOff,
     #[error("{0}")]
     WrongInput(&'static str),
     /// Only the name of the error.
@@ -64,10 +77,11 @@ impl<E: ProvideErrorMetadata> From<SdkError<E, HttpResponse>> for Error {
     }
 }
 
-/// Single Sign-On in one region.
+/// AWS in one region.
 pub struct Client {
     oidc: aws_sdk_ssooidc::Client,
     portal: aws_sdk_sso::Client,
+    sts: aws_sdk_sts::Client,
     /// None: the one of the SDK, which knows `HTTPS_PROXY`.
     http: Option<SharedHttpClient>,
 }
@@ -88,6 +102,7 @@ impl Client {
         }
         Self {
             oidc: oidc(region, http.clone()),
+            sts: sts(region, http.clone()),
             portal: aws_sdk_sso::Client::from_conf(config.build()),
             http,
         }
@@ -104,6 +119,19 @@ fn oidc(region: &str, http: Option<SharedHttpClient>) -> aws_sdk_ssooidc::Client
         config.set_http_client(http);
     }
     aws_sdk_ssooidc::Client::from_conf(config.build())
+}
+
+/// Without credentials: the one call that is made needs none.
+fn sts(region: &str, http: Option<SharedHttpClient>) -> aws_sdk_sts::Client {
+    let mut config = aws_sdk_sts::Config::builder()
+        .behavior_version(BehaviorVersion::latest())
+        .region(Region::new(region.to_owned()))
+        .timeout_config(timeouts());
+    config.set_app_name(AppName::new(NAME).ok());
+    if http.is_some() {
+        config.set_http_client(http);
+    }
+    aws_sdk_sts::Client::from_conf(config.build())
 }
 
 fn timeouts() -> TimeoutConfig {

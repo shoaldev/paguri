@@ -16,6 +16,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+interprocess.workspace = true
+
 [dev-dependencies]
 open.workspace = true
 paguri_aws = { workspace = true, features = ["stand-in"] }

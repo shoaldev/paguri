@@ -48,14 +48,15 @@ milestone that first uses it.
 | Fonts | Inter, JetBrains Mono | In the program (`crates/paguri_ui/assets`), under the SIL OFL 1.1 |
 | Tray | `tray-icon` 0.29, no default features, `ksni` | The default on Linux needs GTK and libappindicator. It does not tell when nothing shows the icon: on Linux ask D-Bus, with the `zbus` 5 of `ksni` |
 | Keychain | `keyring` 4.2 | macOS Keychain, Windows Credential Manager, Secret Service. Use `set_secret`: `set_password` takes twice the room on Windows |
-| AWS | `aws-sdk-ssooidc` 1.128, `aws-sdk-sso` 1.126, `aws-sdk-sts` 1.134 | Need Rust 1.94.1. Without `aws-config`: nothing is read from the person's AWS files or variables. `aws-sdk-sts` comes with 007 |
+| AWS | `aws-sdk-ssooidc` 1.128, `aws-sdk-sso` 1.126, `aws-sdk-sts` 1.135 | Need Rust 1.94.1. Without `aws-config`: nothing is read from the person's AWS files or variables. `aws-sdk-sts` comes with 012 |
 | Tests against AWS | `aws-smithy-runtime-api` 1, `aws-smithy-types` 1 | Only for the stand-in for AWS in `paguri_aws`, behind the Cargo feature `stand-in` |
 | Async | `tokio` 1 | Only in `paguri_aws` and `paguri_service` |
 | Local socket | `interprocess` 2.4 | Unix socket; named pipe on Windows |
 | Files | `tempfile` 3 | Atomic replace, readable only by the user from the start. The lock is the standard library's |
 | Own entries | `sha2` 0.10 | Hashes of the lines written to the AWS files |
 | Secrets in memory | `secrecy` 0.10 | Not printed by `Debug` |
-| SAML login | an installed Chrome, Edge, Brave or Chromium with its own profile, controlled over a pipe | The library, or a small client of our own, is chosen in the plan of 012. Chrome [accepts this only with a profile of its own](https://developer.chrome.com/blog/remote-debugging-port) |
+| SAML login | an installed Chrome, Edge, Brave or Chromium with a profile of its own for each login address | A small client of our own in `paguri_service::browser`. The login is an ordinary window; the response is taken over a pipe from the same profile without a window ([012, research R1](../specs/012-iam-role-federated/research.md)). On Windows `interprocess` makes the pipes |
+| SAML response | `roxmltree` 0.21, `base64` 0.22, `form_urlencoded` 1 | Only in `paguri_aws` (012) |
 | Desktop | none: GPUI | Notifications and opening the browser. The service hands over the address, the window opens it. macOS shows notifications only for an app bundle, so the window says the same. `open` 5.4 is only for the example of `paguri_service` |
 | Local time | `jiff` 1.1 | Only in `paguri_ui` |
 
@@ -68,10 +69,10 @@ comments, order and line endings of what the user wrote.
 |---|---|
 | SSO tokens and the OIDC client registration | Keychain, per integration |
 | Long-term access keys of an IAM User | Keychain, per session |
-| The login on the page of a company (SAML) | The browser profile of Paguri, kept by the browser; never read by Paguri |
+| The login on the page of a company (SAML) | A browser profile for each login address, `saml/<number>` beside `workspace.json`, kept by the browser; never read by Paguri. Logging out deletes it |
 | Keys obtained with an MFA code | Keychain, so the code is not asked for at each start |
 | Keys of an active session | Memory, and the AWS credentials file with `credential-file-method` |
-| Sessions, integrations (without whether the person is signed in: the keychain knows; with the profile, region and pin of each session that a logout removed), profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder; no secrets |
+| Sessions, integrations (without whether the person is signed in: the keychain knows; with the profile, region and pin of each session that a logout removed), login addresses and whether a login worked last, profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder; no secrets |
 | Size and place of the window, and whether the sidebar is shown | `window.json` in the same folder, written by the window |
 
 - `workspace.json` has a version number. A file newer than the app is not opened or overwritten.
@@ -81,25 +82,25 @@ comments, order and line endings of what the user wrote.
 ## Milestones
 
 In the order they are built; the numbers only say when a spec was written. Risky things first, and
-something usable as early as possible. SAML comes before AWS Single Sign-On because the first users log
-in that way (decided 2026-12-24). Size: S, M, L.
+something usable as early as possible. SAML was to come before AWS Single Sign-On because the first users
+log in that way (decided 2026-12-24), but 003, 005 and 006 were built by then; it comes next. Size: S, M, L.
 
 | Spec | Result | Size | Needs |
 |---|---|---|---|
 | [`001-platform-spikes`](../specs/001-platform-spikes/spec.md) | GPUI, tray and keychain known to work on the three systems, or a way around | M | – |
 | [`002-aws-files`](../specs/002-aws-files/spec.md) | Workspace, CI, session model, safe editing of the AWS files | L | – |
 | [`004-main-window`](../specs/004-main-window/spec.md) | The window with the sessions table | L | 001, 002 |
-| [`012-iam-role-federated`](../specs/012-iam-role-federated/spec.md) | SAML login on the page of a company; add and edit such sessions. **First version for daily use** | L | 002, 004 |
-| [`006-named-profiles`](../specs/006-named-profiles/spec.md) | Profiles and Options | M | 012 |
-| [`008-tray-background`](../specs/008-tray-background/spec.md) | Tray, notifications, sleep and quit | M | 001, 012 |
 | [`003-sso-login`](../specs/003-sso-login/spec.md) | Sign-in and keys from a developer command | M | 002 |
 | [`005-integrations`](../specs/005-integrations/spec.md) | AWS Single Sign-On in the app | M | 003, 004 |
+| [`006-named-profiles`](../specs/006-named-profiles/spec.md) | Profiles and Options | M | 004, 005 |
+| [`012-iam-role-federated`](../specs/012-iam-role-federated/spec.md) | SAML login on the page of a company; add and edit such sessions. **First version for daily use** | L | 002, 004 |
+| [`008-tray-background`](../specs/008-tray-background/spec.md) | Tray, notifications, sleep and quit | M | 001, 012 |
 | [`007-chained-iam-sessions`](../specs/007-chained-iam-sessions/spec.md) | IAM Role Chained, IAM User, MFA | L | 005, 012 |
 | [`010-session-tools`](../specs/010-session-tools/spec.md) | Web console, Copy, filters, segments, columns | M | 006 |
 | [`009-credential-process`](../specs/009-credential-process/spec.md) | The second way to hand out keys | M | 006 |
 | [`011-release`](../specs/011-release/spec.md) | Security review, installers | L | all |
 
-The login of 012 can be tried beside 004, without the window. 006, 008 and 003 can be built side by side.
+Built so far: 001 to 006.
 
 ## Test account
 

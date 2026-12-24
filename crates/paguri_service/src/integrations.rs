@@ -3,21 +3,23 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::SystemTime;
 
-use paguri_aws::{Code, SignIn};
+use paguri_aws::{Code, LoginResponse, SignIn};
+use paguri_core::address::AddressId;
 use paguri_core::integration::{AccountRole, Integration, IntegrationId};
 use paguri_core::keys::pause_after;
 use paguri_core::session::Session;
 use paguri_core::workspace::Workspace;
 use tokio::task::AbortHandle;
 
-use crate::sessions::{Answer as RunnerAnswer, Runner};
+use crate::sessions::{Answer as RunnerAnswer, Place, Runner};
 use crate::sso::{BEFORE_THE_END, Login};
-use crate::{About, Error, Event, Kind, Link, Step, Waiting};
+use crate::{About, Error, Event, Kind, Link, LoginWindow, Step, Waiting};
 
 #[derive(Default)]
 pub(crate) struct Integrations {
     known: HashMap<IntegrationId, Known>,
-    /// Two codes on the screen could not be told apart in the browser.
+    /// Two codes on the screen could not be told apart in the browser. Pages of companies wait
+    /// in the same queue.
     attempt: Option<Attempt>,
     queue: VecDeque<Owner>,
 }
@@ -39,20 +41,23 @@ struct Known {
 
 /// Whose login it is.
 #[derive(Clone, PartialEq, Eq)]
-enum Owner {
+pub(crate) enum Owner {
     New {
         alias: String,
         start_url: String,
         region: String,
     },
     Integration(IntegrationId),
+    Address(AddressId),
 }
 
 struct Attempt {
     request: u64,
     owner: Owner,
     code: Option<Code>,
-    _task: Task,
+    /// Of an address: the window is over, and whether the person said so.
+    getting: Option<bool>,
+    task: Task,
 }
 
 struct Work {
@@ -74,7 +79,13 @@ enum WorkKind {
 }
 
 /// Ends with the one who waits for it.
-struct Task(AbortHandle);
+pub(crate) struct Task(AbortHandle);
+
+impl Task {
+    pub(crate) fn of<T>(task: &tokio::task::JoinHandle<T>) -> Self {
+        Self(task.abort_handle())
+    }
+}
 
 impl Drop for Task {
     fn drop(&mut self) {
@@ -92,6 +103,9 @@ pub(crate) enum Answer {
     SignedOut(IntegrationId, u64, Result<(), Error>),
     /// With the number of the login.
     Extended(IntegrationId, u64, Result<Login, Error>),
+    WindowEnded(u64, Result<(), Error>),
+    Response(u64, Result<LoginResponse, Error>),
+    Forgotten(AddressId, u64, Result<(), Error>),
 }
 
 impl Integrations {
@@ -101,9 +115,44 @@ impl Integrations {
             integration: match attempt.owner {
                 Owner::New { .. } => None,
                 Owner::Integration(id) => Some(id),
+                Owner::Address(_) => return None,
             },
             code: attempt.code.clone(),
         })
+    }
+
+    pub(crate) fn window(&self) -> Option<LoginWindow> {
+        let attempt = self.attempt.as_ref()?;
+        let Owner::Address(address) = attempt.owner else {
+            return None;
+        };
+        let getting = attempt.getting.is_some();
+        Some(LoginWindow { address, getting })
+    }
+
+    pub(crate) fn is_attempt(&self, request: u64) -> bool {
+        self.attempt.as_ref().is_some_and(|a| a.request == request)
+    }
+
+    /// In place of the window, which ends.
+    pub(crate) fn get_response(&mut self, request: u64, by_person: bool, task: Task) {
+        if let Some(attempt) = &mut self.attempt {
+            attempt.request = request;
+            attempt.getting = Some(by_person);
+            attempt.task = task;
+        }
+    }
+
+    /// Whose it was, and whether the person said that they are done.
+    pub(crate) fn end_attempt(&mut self, request: u64) -> Option<(Owner, bool)> {
+        let attempt = self.attempt.take_if(|a| a.request == request)?;
+        Some((attempt.owner, attempt.getting == Some(true)))
+    }
+
+    /// Its login is not wanted any more.
+    pub(crate) fn forget_owner(&mut self, owner: &Owner) {
+        self.attempt.take_if(|a| a.owner == *owner);
+        self.queue.retain(|o| o != owner);
     }
 
     fn number(&self, id: IntegrationId) -> u64 {
@@ -123,7 +172,7 @@ impl Integrations {
         work.map(|w| w.kind)
     }
 
-    fn logs_in(&self, owner: &Owner) -> bool {
+    pub(crate) fn logs_in(&self, owner: &Owner) -> bool {
         self.attempt.as_ref().is_some_and(|a| a.owner == *owner) || self.queue.contains(owner)
     }
 
@@ -153,10 +202,13 @@ impl Runner {
         integrations.map(link).collect()
     }
 
-    /// Of the integration of the session; 0 without one.
+    /// Of the place where the person logs in for the session; 0 without one.
     pub(crate) fn login_number(&self, session: &Session) -> u64 {
-        let id = session.integration();
-        id.map_or(0, |id| self.integrations.number(id))
+        match Place::of(session) {
+            Some(Place::Integration(id)) => self.integrations.number(id),
+            Some(Place::Address(id)) => self.addresses.number(id),
+            None => 0,
+        }
     }
 
     pub(crate) fn logs_out(&self, id: IntegrationId) -> bool {
@@ -164,12 +216,12 @@ impl Runner {
     }
 
     /// Answers with what the future gives, unless the task is dropped before.
-    fn spawn(&self, work: impl Future<Output = Answer> + Send + 'static) -> Task {
+    pub(crate) fn spawn(&self, work: impl Future<Output = Answer> + Send + 'static) -> Task {
         let answer = self.answer.clone();
         let task = tokio::spawn(async move {
             let _ = answer.send(RunnerAnswer::Integration(work.await));
         });
-        Task(task.abort_handle())
+        Task::of(&task)
     }
 
     fn begin(&mut self, id: IntegrationId, kind: WorkKind, request: u64, task: Task) {
@@ -246,17 +298,33 @@ impl Runner {
         }
     }
 
-    fn queue(&mut self, owner: Owner) {
+    pub(crate) fn queue(&mut self, owner: Owner) {
         if !self.integrations.logs_in(&owner) {
             self.integrations.queue.push_back(owner);
             self.next_login();
         }
     }
 
-    fn next_login(&mut self) {
+    pub(crate) fn next_login(&mut self) {
         while self.integrations.attempt.is_none()
             && let Some(owner) = self.integrations.queue.pop_front()
         {
+            if let Owner::Address(id) = owner {
+                let Some(address) = self.store.workspace().address(id) else {
+                    continue;
+                };
+                let window = self.config.saml.open(address);
+                let request = self.next_request();
+                let task = self.spawn(async move { Answer::WindowEnded(request, window.await) });
+                self.integrations.attempt = Some(Attempt {
+                    request,
+                    owner,
+                    code: None,
+                    getting: None,
+                    task,
+                });
+                continue;
+            }
             let (start_url, region) = match &owner {
                 Owner::New {
                     start_url, region, ..
@@ -265,6 +333,7 @@ impl Runner {
                     Some(i) => (i.start_url.clone(), i.region.clone()),
                     None => continue,
                 },
+                Owner::Address(_) => continue,
             };
             let request = self.next_request();
             let (sso, answer) = (self.config.sso.clone(), self.answer.clone());
@@ -279,7 +348,8 @@ impl Runner {
                 request,
                 owner,
                 code: None,
-                _task: task,
+                getting: None,
+                task,
             });
         }
     }
@@ -288,15 +358,17 @@ impl Runner {
         let attempt = self.integrations.attempt.take().map(|a| a.owner);
         let queue = std::mem::take(&mut self.integrations.queue);
         for owner in attempt.into_iter().chain(queue) {
-            if let Owner::Integration(id) = owner {
-                self.give_up_starts(id);
+            match owner {
+                Owner::Integration(id) => self.give_up_starts(Place::Integration(id)),
+                Owner::Address(id) => self.give_up_starts(Place::Address(id)),
+                Owner::New { .. } => {}
             }
         }
     }
 
     /// Sessions that waited for a login that did not come.
-    fn give_up_starts(&mut self, id: IntegrationId) {
-        for session in self.waiting_for(id) {
+    pub(crate) fn give_up_starts(&mut self, place: Place) {
+        for session in self.waiting_for(place) {
             self.runs.remove(&session);
         }
     }
@@ -308,9 +380,7 @@ impl Runner {
         if self.logs_out(id) {
             return;
         }
-        let owner = Owner::Integration(id);
-        self.integrations.attempt.take_if(|a| a.owner == owner);
-        self.integrations.queue.retain(|o| *o != owner);
+        self.integrations.forget_owner(&Owner::Integration(id));
         let sessions = self.store.workspace().sessions().iter();
         let sessions = sessions.filter(|s| s.integration() == Some(id));
         for session in sessions.map(Session::id).collect::<Vec<_>>() {
@@ -339,6 +409,9 @@ impl Runner {
             Answer::Roles(id, request, result) => self.roles_came(id, request, result),
             Answer::SignedOut(id, request, result) => self.signed_out(id, request, result),
             Answer::Extended(id, number, result) => self.extended(id, number, result),
+            Answer::WindowEnded(request, result) => self.window_ended(request, result),
+            Answer::Response(request, result) => self.response_came(request, result),
+            Answer::Forgotten(id, request, result) => self.forgotten(id, request, result),
         }
     }
 
@@ -375,9 +448,9 @@ impl Runner {
         match (attempt.owner, result) {
             (Owner::New { .. }, Err(error)) => self.fail(About::NewIntegration, error),
             // The code comes before the sign-in, and adds it.
-            (Owner::New { .. }, Ok(_)) => {}
+            (Owner::New { .. }, Ok(_)) | (Owner::Address(_), _) => {}
             (Owner::Integration(id), Err(error)) => {
-                self.give_up_starts(id);
+                self.give_up_starts(Place::Integration(id));
                 self.fail(About::Integration(id, Step::LogIn), error);
             }
             (Owner::Integration(id), Ok(sign_in)) => {
@@ -406,11 +479,11 @@ impl Runner {
                     number: known.number + 1,
                     ..Known::default()
                 };
-                self.ask_after_login(id);
+                self.ask_after_login(Place::Integration(id));
                 self.get_roles(id, true);
             }
             Err(error) => {
-                self.give_up_starts(id);
+                self.give_up_starts(Place::Integration(id));
                 self.fail(About::Integration(id, Step::LogIn), error);
             }
         }
@@ -485,7 +558,7 @@ impl Runner {
 
     /// Its active sessions stop. Nothing happens when nobody was logged in.
     pub(crate) fn login_ended(&mut self, id: IntegrationId) {
-        let stopped = self.active_of(id);
+        let stopped = self.active_of(Place::Integration(id));
         let known = self.integrations.known.entry(id).or_default();
         if known.login.take().is_none() && stopped.is_empty() {
             return;
@@ -513,7 +586,7 @@ impl Runner {
 
     fn look_at_the_login(&mut self, id: IntegrationId) {
         let now = (self.config.now)();
-        let active = self.active_of(id).len();
+        let active = self.active_of(Place::Integration(id)).len();
         let Some(known) = self.integrations.known.get_mut(&id) else {
             return;
         };

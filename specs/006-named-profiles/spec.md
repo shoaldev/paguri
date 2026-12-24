@@ -109,7 +109,7 @@ A person who comes from another tool lets Paguri take over a name.
 
 ## Assumptions
 
-- The Replace question is built by 012; this spec adds nothing to it.
+- The Replace question is built here; 012 uses it.
 - One theme, One Dark Pro, is enough for the first version.
 
 ## Out of Scope

@@ -14,9 +14,9 @@
 
 ### Session 2026-12-24
 
-- Q: In which order? → A: before AWS Single Sign-On (003, 005). Decided by the owner on 2026-12-24.
+- Q: In which order? → A: before AWS Single Sign-On (003, 005). Decided by the owner on 2026-12-24. Those two and 006 were built before this was known; 012 comes next.
 - Q: Where does the person log in? → A: in a window of a browser that is installed (Chrome, Edge, Brave or Chromium), with a profile that only Paguri uses. The interface library has no web view. A browser of the person’s own, with its normal profile, cannot hand the login over.
-- Q: How does the login reach Paguri? → A: the page of the company ends by sending the browser to the SAML address of AWS. Paguri takes what is sent there, and nothing else.
+- Q: How does the login reach Paguri? → A: the page of the company ends by sending the browser to the SAML address of AWS. Paguri takes what is sent there, and nothing else. **Changed after the tests with Google** (research R1): the window is an ordinary one that Paguri does not look into, small and without tabs like that of Leapp. When the person is logged in, they choose Continue in Paguri; it closes the window and gets the login from the same browser profile without a window.
 - Q: How long do the keys last? → A: one hour. They are renewed through the same browser profile, without a window as long as the company login is valid.
 - Q: Can Paguri warn when a terminal has AWS keys in its own variables? → A: no, a program cannot see the variables of another one. The design explains how to check.
 - Q: Which login pages? → A: any page that ends at the SAML address of AWS. Google Workspace is the one that has to work for the first version.
@@ -35,7 +35,7 @@ A person takes the guide that their company wrote for Leapp, types the same valu
 
 1. **Given** Add Session with IAM Role Federated, **When** the person fills in Named profile, Session Alias, Region, Role ARN, SAML 2.0 Url and Identity Provider, **Then** the session appears in the table
 2. **Given** that session, **When** the person starts it for the first time, **Then** a browser window opens on the page of the company
-3. **Given** the window, **When** the person logs in, with a second factor if asked, **Then** it closes by itself and the session is active
+3. **Given** the window, **When** the person logs in, with a second factor if asked, and chooses Continue in Paguri, **Then** the window closes and the session is active
 4. **Given** an active session, **When** `AWS_PROFILE=<profile> aws sts get-caller-identity` runs, **Then** it names the account and the role of the session
 
 ---
@@ -103,7 +103,8 @@ A person logs out of a Url, or changes and deletes it.
 
 ### Edge Cases
 
-- The person closes the window, or cancels in Paguri: the session stays off, without an error.
+- The person closes the window before logging in, or cancels in Paguri: the session stays off, without an error.
+- The person chooses Continue without having logged in: a message says that the login did not finish.
 - The page of the company shows an error, or never reaches AWS.
 - Two sessions with the same Url are started at once: one window, both start.
 - The company allows only managed browsers or devices, so a separate profile is refused. The message says what the page said; nothing is done to get around it.
@@ -118,7 +119,7 @@ A person logs out of a Url, or changes and deletes it.
 
 ### Functional Requirements
 
-- **FR-001**: Add Session MUST offer AWS IAM Role Federated with the fields, names and order of the design, and Edit Session MUST change them.
+- **FR-001**: Add Session MUST offer AWS IAM Role Federated with the fields, names and order of the design, and Edit Session MUST change them. The form is built here; 007 adds its access methods to it.
 - **FR-002**: Role ARN and Identity Provider MUST be checked for their form and for being in the same account, the Url for being an `https` address, before saving.
 - **FR-003**: SAML 2.0 Url MUST offer the addresses used before and accept a new one.
 - **FR-004**: Starting MUST open the login in a window of an installed Chrome, Edge, Brave or Chromium, the default browser first if it is one of them, with a profile that only Paguri uses.
@@ -129,10 +130,10 @@ A person logs out of a Url, or changes and deletes it.
 - **FR-009**: If the login does not include the role, the app MUST offer the roles it includes and save the choice.
 - **FR-010**: Before the keys end, they MUST be renewed through the same browser profile without a window. If the page wants the person, the app MUST NOT open a window by itself; it notifies.
 - **FR-011**: Sessions with the same Url MUST share one login and never open two windows.
-- **FR-012**: Closing the window or Cancel MUST end the start, and the browser that Paguri opened MUST be gone.
+- **FR-012**: The login MUST go on when the person chooses Continue. Cancel MUST end the start, and so MUST closing the window without a login where the system tells of it; in each case the browser that Paguri opened MUST be gone.
 - **FR-013**: The IdP Url tab MUST list each address with its state and number of sessions, and allow adding, editing, deleting and logging out. Logging out removes the login from the browser profile.
-- **FR-014**: What the browser sends to AWS MUST stay in memory, be used once, and never be logged. Account numbers, addresses and names MUST NOT be logged either.
-- **FR-015**: The Replace question of the design MUST be built here; 006 uses it too.
+- **FR-014**: What Paguri takes of what the browser sends to AWS MUST stay in memory, be used once, and never be logged. Account numbers, addresses and names MUST NOT be logged either.
+- **FR-015**: A foreign entry MUST bring up the Replace question, which 006 has built.
 - **FR-016**: Every failure MUST have one sentence that says what to do.
 - **FR-017**: Tests MUST use a stand-in login page and a stand-in for AWS, with invented accounts.
 

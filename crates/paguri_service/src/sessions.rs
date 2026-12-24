@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
+use paguri_core::address::AddressId;
 use paguri_core::aws_files::{self, Agreement, Put, Renewed};
 use paguri_core::integration::IntegrationId;
 use paguri_core::keys::{Keys, pause_after, renew_at};
@@ -12,8 +13,9 @@ use paguri_core::workspace::{Store, Workspace};
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
-use crate::integrations::{self, Integrations};
-use crate::{About, Command, Config, Error, Event, Kind, Snapshot};
+use crate::addresses::Addresses;
+use crate::integrations::{self, Integrations, Task};
+use crate::{About, Command, Config, Error, Event, KeysFuture, Kind, Snapshot};
 
 /// Timers stand still while the computer sleeps, so the clock is looked at instead.
 const LOOK_AT_THE_CLOCK: Duration = Duration::from_secs(10);
@@ -32,15 +34,30 @@ pub struct Runner {
     /// Every session that is not here is inactive.
     pub(crate) runs: HashMap<SessionId, Run>,
     pub(crate) integrations: Integrations,
+    pub(crate) addresses: Addresses,
     last_request: u64,
     published: Option<Snapshot>,
+}
+
+/// Where the person logs in for a session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Integration(IntegrationId),
+    Address(AddressId),
+}
+
+impl Place {
+    pub(crate) fn of(session: &Session) -> Option<Self> {
+        let integration = session.integration().map(Self::Integration);
+        integration.or(session.address().map(Self::Address))
+    }
 }
 
 pub(crate) enum Answer {
     Keys {
         session: SessionId,
         request: u64,
-        /// Which login of its integration was the last one when they were asked for.
+        /// Which login of its place was the last one when they were asked for.
         login: u64,
         keys: Result<Keys, Error>,
     },
@@ -50,7 +67,7 @@ pub(crate) enum Answer {
 pub(crate) enum Run {
     Pending {
         /// None while it waits for a login.
-        request: Option<u64>,
+        request: Option<Asked>,
         /// As it was when the start began.
         session: Session,
         agreement: Option<Agreement>,
@@ -68,8 +85,16 @@ pub(crate) struct Active {
     renewal: Option<Renewal>,
 }
 
+/// Keys that are on their way.
+pub(crate) struct Asked {
+    number: u64,
+    /// Of a company: its browser ends when the keys are not wanted any more. Not so with Single
+    /// Sign-On, where a refresh token may work only once.
+    _task: Option<Task>,
+}
+
 struct Renewal {
-    request: u64,
+    request: Asked,
     give_up_at: SystemTime,
 }
 
@@ -103,6 +128,7 @@ impl Runner {
             left,
             runs: HashMap::new(),
             integrations: Integrations::default(),
+            addresses: Addresses::default(),
             last_request: 0,
             published: None,
         }
@@ -157,6 +183,34 @@ impl Runner {
             } => {
                 self.change(|w| w.add_session(alias, kind, profile, region).map(drop));
             }
+            Command::AddFederated(new) => {
+                if let Err(error) = self.store.change(|w| w.add_federated(new)) {
+                    self.fail(About::SessionForm, error);
+                }
+            }
+            Command::EditFederated { session: id, new } => {
+                let old = self.store.workspace().session(id).cloned();
+                if let Err(error) = self.store.change(|w| w.edit_federated(id, new)) {
+                    return self.fail(About::SessionForm, error);
+                }
+                let new = self.store.workspace().session(id);
+                let moved = old.zip(new).is_some_and(|(old, new)| {
+                    old.profile != new.profile || old.region != new.region || old.kind != new.kind
+                });
+                if moved {
+                    self.restart(vec![id]);
+                }
+            }
+            Command::UseRole { session, role } => self.use_role(session, role),
+            Command::AddAddress(url) => {
+                self.change(|w| w.add_address(&url).map(drop));
+            }
+            Command::EditAddress { address, url } => self.edit_address(address, url),
+            Command::DeleteAddress(id) => self.delete_address(id),
+            Command::LogOutOfAddress(id) => self.log_out_of(id),
+            Command::LogInToAddress(id) => self.log_in_again(id),
+            Command::ContinueLogIn => self.continue_login(true),
+            Command::ShowLogInWindow => self.show_window(),
             Command::ChangeSession(new) => {
                 let id = new.id();
                 let old = self.store.workspace().session(id);
@@ -213,14 +267,17 @@ impl Runner {
 
     /// Those of the sessions that run stop and start again with their new profile or region. A
     /// change that fails stops nothing.
-    fn change_and_restart(
+    pub(crate) fn change_and_restart(
         &mut self,
         sessions: Vec<SessionId>,
         change: impl FnOnce(&mut Workspace) -> paguri_core::Result<()>,
     ) {
-        if !self.change(change) {
-            return;
+        if self.change(change) {
+            self.restart(sessions);
         }
+    }
+
+    fn restart(&mut self, sessions: Vec<SessionId>) {
         let running = sessions.into_iter().filter(|s| self.runs.contains_key(s));
         for session in running.collect::<Vec<_>>() {
             self.stop(session);
@@ -228,7 +285,7 @@ impl Runner {
         }
     }
 
-    fn start(&mut self, id: SessionId, agreement: Option<Agreement>) {
+    pub(crate) fn start(&mut self, id: SessionId, agreement: Option<Agreement>) {
         if self.runs.contains_key(&id) {
             return;
         }
@@ -236,7 +293,13 @@ impl Runner {
             let error = paguri_core::Error::WrongInput("There is no such session");
             return self.fail(About::Session(id), error);
         };
-        if session.integration().is_some_and(|i| self.logs_out(i)) {
+        let place = Place::of(&session);
+        let leaves = match place {
+            Some(Place::Integration(id)) => self.logs_out(id),
+            Some(Place::Address(id)) => self.addresses.leaves(id),
+            None => false,
+        };
+        if leaves {
             return;
         }
         let profile = &session.profile;
@@ -256,14 +319,25 @@ impl Runner {
         self.runs.retain(
             |_, run| !matches!(run, Run::Pending { session, .. } if session.profile == *profile),
         );
-        let request = self.ask_for_keys(session.clone());
+        // Without a login of a company there is nothing to try without a window.
+        let window = match place {
+            Some(Place::Address(address)) if !self.is_logged_in(address) => Some(address),
+            _ => None,
+        };
+        let request = match window {
+            Some(_) => None,
+            None => Some(self.ask_for_keys(session.clone())),
+        };
         let run = Run::Pending {
-            request: Some(request),
+            request,
             session,
             agreement,
-            logged_in: false,
+            logged_in: window.is_some(),
         };
         self.runs.insert(id, run);
+        if let Some(address) = window {
+            self.log_in_to(address);
+        }
     }
 
     pub(crate) fn next_request(&mut self) -> u64 {
@@ -271,13 +345,17 @@ impl Runner {
         self.last_request
     }
 
-    fn ask_for_keys(&mut self, session: Session) -> u64 {
+    fn ask_for_keys(&mut self, session: Session) -> Asked {
+        let keys = (self.config.source)(self.store.workspace(), session.clone());
+        self.wait_for_keys(&session, keys)
+    }
+
+    pub(crate) fn wait_for_keys(&mut self, session: &Session, keys: KeysFuture) -> Asked {
         let request = self.next_request();
-        let login = self.login_number(&session);
+        let login = self.login_number(session);
         let answer = self.answer.clone();
         let id = session.id();
-        let keys = (self.config.source)(self.store.workspace(), session);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let keys = keys.await;
             let _ = answer.send(Answer::Keys {
                 session: id,
@@ -286,7 +364,11 @@ impl Runner {
                 keys,
             });
         });
-        request
+        let of_company = session.address().is_some();
+        Asked {
+            number: request,
+            _task: of_company.then(|| Task::of(&task)),
+        }
     }
 
     fn answered(&mut self, answer: Answer) {
@@ -305,12 +387,12 @@ impl Runner {
                 session,
                 logged_in,
                 ..
-            }) if *request == asked => {
-                if let Some(integration) = session.integration()
+            }) if request.number == asked => {
+                if let Some(place) = Place::of(session)
                     && !*logged_in
                     && keys.as_ref().is_err_and(|e| e.kind() == Kind::NotSignedIn)
                 {
-                    return self.start_after_login(id, integration, login);
+                    return self.start_after_login(id, place, login);
                 }
                 if let Some(Run::Pending {
                     session, agreement, ..
@@ -322,14 +404,14 @@ impl Runner {
             Some(Run::Active(Active {
                 renewal: Some(renewal),
                 ..
-            })) if renewal.request == asked => self.renewed(id, login, keys),
+            })) if renewal.request.number == asked => self.renewed(id, login, keys),
             // Of a start or a renewal that is over.
             _ => {}
         }
     }
 
     /// Nobody is logged in: the session waits for a login, unless there was one meanwhile.
-    fn start_after_login(&mut self, id: SessionId, integration: IntegrationId, login: u64) {
+    fn start_after_login(&mut self, id: SessionId, place: Place, login: u64) {
         if let Some(Run::Pending {
             request, logged_in, ..
         }) = self.runs.get_mut(&id)
@@ -337,19 +419,42 @@ impl Runner {
             *request = None;
             *logged_in = true;
         }
-        if self.integrations.is_login(integration, login) {
-            self.login_ended(integration);
-        }
-        if self.integrations.has_login(integration) {
-            self.ask_after_login(integration);
-        } else {
-            self.log_in_for_start(integration);
+        match place {
+            Place::Integration(integration) => {
+                if self.integrations.is_login(integration, login) {
+                    self.login_ended(integration);
+                }
+                if self.integrations.has_login(integration) {
+                    self.ask_after_login(place);
+                } else {
+                    self.log_in_for_start(integration);
+                }
+            }
+            Place::Address(address) if self.addresses.number(address) == login => {
+                self.note_login(address, false);
+                // The others need not find out for themselves, with the browser of the window.
+                for run in self.runs.values_mut() {
+                    if let Run::Pending {
+                        request,
+                        session,
+                        logged_in,
+                        ..
+                    } = run
+                        && Place::of(session) == Some(place)
+                    {
+                        *request = None;
+                        *logged_in = true;
+                    }
+                }
+                self.log_in_to(address);
+            }
+            Place::Address(_) => self.ask_after_login(place),
         }
     }
 
     /// Asks for the keys of the sessions that waited for the login.
-    pub(crate) fn ask_after_login(&mut self, integration: IntegrationId) {
-        for id in self.waiting_for(integration) {
+    pub(crate) fn ask_after_login(&mut self, place: Place) {
+        for id in self.waiting_for(place) {
             let Some(Run::Pending { session, .. }) = self.runs.get(&id) else {
                 continue;
             };
@@ -361,19 +466,19 @@ impl Runner {
         }
     }
 
-    pub(crate) fn waiting_for(&self, integration: IntegrationId) -> Vec<SessionId> {
+    pub(crate) fn waiting_for(&self, place: Place) -> Vec<SessionId> {
         let waits = |run: &Run| {
             matches!(run, Run::Pending { request: None, session, .. }
-                if session.integration() == Some(integration))
+                if Place::of(session) == Some(place))
         };
         let runs = self.runs.iter().filter(|(_, run)| waits(run));
         runs.map(|(id, _)| *id).collect()
     }
 
-    pub(crate) fn active_of(&self, integration: IntegrationId) -> Vec<SessionId> {
+    pub(crate) fn active_of(&self, place: Place) -> Vec<SessionId> {
         let sessions = self.store.workspace().sessions().iter();
-        let of_integration = sessions.filter(|s| s.integration() == Some(integration));
-        let ids = of_integration.map(Session::id);
+        let of_place = sessions.filter(|s| Place::of(s) == Some(place));
+        let ids = of_place.map(Session::id);
         ids.filter(|id| matches!(self.runs.get(id), Some(Run::Active(_))))
             .collect()
     }
@@ -384,15 +489,21 @@ impl Runner {
         agreement: Option<Agreement>,
         keys: Result<Keys, Error>,
     ) {
-        let (id, profile) = (session.id(), session.profile);
+        let (id, address, profile) = (session.id(), session.address(), session.profile);
         let now = (self.config.now)();
         let keys = match keys {
             Ok(keys) if keys.ends_at() <= now => {
                 return self.fail(About::Session(id), Error::KeysEnded);
             }
             Ok(keys) => keys,
+            Err(Error::OtherRoles(roles)) => {
+                return self.send(Event::ChooseRole { session: id, roles });
+            }
             Err(error) => return self.fail(About::Session(id), error),
         };
+        if let Some(address) = address {
+            self.login_works(address);
+        }
         let put = aws_files::put(
             &mut self.store,
             &self.config.paths,
@@ -436,6 +547,7 @@ impl Runner {
         active.renewal = None;
         let now = (self.config.now)();
         let session = self.store.workspace().session(id);
+        let address = session.and_then(Session::address);
         if let Some(integration) = session.and_then(Session::integration)
             && keys.as_ref().is_err_and(|e| e.kind() == Kind::NotSignedIn)
         {
@@ -452,6 +564,9 @@ impl Runner {
                 match aws_files::renew(&mut self.store, paths, &active.profile, &keys) {
                     Ok(Renewed::Written) => {
                         *active = Active::new(active.profile.clone(), now, &keys);
+                        if let Some(address) = address {
+                            self.login_works(address);
+                        }
                         return;
                     }
                     Ok(Renewed::Changed) => {
@@ -462,17 +577,28 @@ impl Runner {
                     Err(error) => error.into(),
                 }
             }
+            Err(Error::OtherRoles(roles)) => {
+                self.stop(id);
+                return self.send(Event::ChooseRole { session: id, roles });
+            }
             Err(error) if !error.may_pass() => return self.stop_because(id, error),
             Err(error) => error,
         };
         active.failures += 1;
         active.renew_at = now + pause_after(active.failures);
-        let (first, ended) = (active.failures == 1, now >= active.ends_at);
-        if first {
+        let (failures, ended) = (active.failures, now >= active.ends_at);
+        if let Some(address) = address
+            && failure == Error::LoginNotFinished
+        {
+            // Once can be the network; the page is not looked at.
+            if failures > 1 || ended {
+                self.login_needed(address);
+            }
+        } else if failures == 1 {
             self.fail(About::Session(id), failure);
         }
         if ended {
-            self.stop_because(id, Error::KeysEnded);
+            self.keys_ended(id);
         }
     }
 
@@ -489,7 +615,7 @@ impl Runner {
                 None => now >= active.ends_at && active.failures > 0,
             };
             if over {
-                self.stop_because(id, Error::KeysEnded);
+                self.keys_ended(id);
             } else if active.renewal.is_none() && now >= active.renew_at {
                 let give_up_at = active.ends_at.max(now + LATE_RENEWAL);
                 self.renew(id, give_up_at);
@@ -508,6 +634,38 @@ impl Runner {
                 give_up_at,
             });
         }
+    }
+
+    /// Not said of a session for which the person was asked to log in.
+    fn keys_ended(&mut self, id: SessionId) {
+        let session = self.store.workspace().session(id);
+        match session.and_then(Session::address) {
+            Some(address) if self.addresses.is_needed(address) => {
+                self.stop(id);
+                self.remember_stopped(address, id);
+            }
+            _ => self.stop_because(id, Error::KeysEnded),
+        }
+    }
+
+    pub(crate) fn ends_at(&self, id: SessionId) -> Option<SystemTime> {
+        match self.runs.get(&id)? {
+            Run::Active(active) => Some(active.ends_at),
+            Run::Pending { .. } => None,
+        }
+    }
+
+    /// There is a login again.
+    pub(crate) fn renew_failed_ones(&mut self, address: AddressId) {
+        let now = (self.config.now)();
+        for id in self.active_of(Place::Address(address)) {
+            if let Some(Run::Active(active)) = self.runs.get_mut(&id)
+                && active.failures > 0
+            {
+                active.renew_at = now;
+            }
+        }
+        self.look_at_the_clock();
     }
 
     fn stop_because(&mut self, id: SessionId, error: impl Into<Error>) {
@@ -542,6 +700,8 @@ impl Runner {
         };
         let sessions = workspace.sessions().iter();
         Snapshot {
+            addresses: self.address_links(),
+            window: self.integrations.window(),
             integrations: self.links(),
             login: self.integrations.waiting(),
             sessions: sessions.map(|s| (s.clone(), state(s))).collect(),

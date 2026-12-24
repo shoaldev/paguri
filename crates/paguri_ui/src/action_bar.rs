@@ -2,6 +2,7 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, px,
 };
@@ -101,6 +102,10 @@ impl MainWindow {
                 18.,
                 act(|v, id, _, _| v.toggle_pin(id)),
             ))
+            .when(session.address().is_some(), |d| {
+                let edit = act(|v, id, window, cx| v.open_session_form(Some(id), window, cx));
+                d.child(icon_button("edit", "Edit Session", Icon::Edit, 18., edit))
+            })
             .child(icon_button(
                 "delete",
                 "Delete Session",

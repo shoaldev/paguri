@@ -54,6 +54,7 @@ impl App {
             paths: paths.clone(),
             source,
             sso,
+            saml: common::saml(),
             now: Arc::new(move || clock.now()),
         };
         let (commands, runner) = prepare(config).unwrap();

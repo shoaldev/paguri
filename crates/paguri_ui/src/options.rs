@@ -1,7 +1,8 @@
-//! Options: the default region and the named profiles. Everything applies at once (006,
-//! contracts/window.md).
+//! Options: the default region, the pages of companies and the named profiles. Everything applies at
+//! once (006 and 012, contracts/window.md).
 
 use std::collections::HashMap;
+use std::hash::Hash;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -10,19 +11,20 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
+use paguri_core::address::{Address, AddressId, clean_url};
 use paguri_core::profile::ProfileName;
 use paguri_core::session::State;
-use paguri_service::Command;
+use paguri_service::{Command, Link};
 
 use crate::assets::{Icon, icon};
 use crate::fields::{Regions, below, field, fixed, name_input, region_list, regions};
 use crate::messages::{full_name, sessions};
 use crate::theme::{self, TextSize as _, color};
-use crate::widgets::{button, on_click, pressable};
+use crate::widgets::{OnClick, button, on_click, pressable};
 use crate::window::{Agree, MainWindow};
 
 /// Both tabs are as high, so that Done stays where it is.
@@ -33,22 +35,177 @@ const AROUND: Pixels = px(200.);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     General,
+    Addresses,
     Profiles,
+}
+
+/// A field, and a list whose lines can be changed in it.
+struct Names<K> {
+    /// Says in the empty field what it is for.
+    add: &'static str,
+    field: Entity<InputState>,
+    /// The line whose text is in the field. None: the field is for a new one.
+    changing: Option<K>,
+    wrong: Option<SharedString>,
+    list: ScrollHandle,
+    /// Of each line, to see which one has the focus.
+    lines: HashMap<K, FocusHandle>,
+    in_line: Option<usize>,
+}
+
+impl<K: Clone + Eq + Hash> Names<K> {
+    fn new(add: &'static str, window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            add,
+            field: cx.new(|cx| InputState::new(window, cx).placeholder(add)),
+            changing: None,
+            wrong: None,
+            list: ScrollHandle::new(),
+            lines: HashMap::new(),
+            in_line: None,
+        }
+    }
+
+    fn change(&mut self, line: K, text: String, window: &mut Window, cx: &mut App) {
+        self.field.update(cx, |field, cx| {
+            field.set_value(text, window, cx);
+            field.focus(window, cx);
+        });
+        self.changing = Some(line);
+        self.wrong = None;
+    }
+
+    fn back_to_adding(&mut self, window: &mut Window, cx: &mut App) {
+        self.changing = None;
+        self.wrong = None;
+        self.field.update(cx, |field, cx| {
+            field.set_value("", window, cx);
+            field.focus(window, cx);
+        });
+    }
+
+    fn refuse(&mut self, wrong: String, window: &mut Window, cx: &mut App) {
+        self.wrong = Some(wrong.into());
+        self.field.update(cx, |field, cx| field.focus(window, cx));
+    }
+
+    /// Lines come and go; the one that has the focus is scrolled into view.
+    fn follow(&mut self, now: &[K], window: &Window, cx: &mut App) {
+        if self
+            .changing
+            .as_ref()
+            .is_some_and(|line| !now.contains(line))
+        {
+            self.changing = None;
+        }
+        self.lines.retain(|line, _| now.contains(line));
+        for line in now {
+            let lines = self.lines.entry(line.clone());
+            lines.or_insert_with(|| cx.focus_handle());
+        }
+        let has_focus = |line: &K| self.lines[line].contains_focused(window, cx);
+        let in_line = now.iter().position(has_focus);
+        if let Some(line) = in_line.filter(|_| in_line != self.in_line) {
+            self.list.scroll_to_item(line);
+        }
+        self.in_line = in_line;
+    }
+
+    /// `change`: name of the button and label of the field while a line is changed.
+    fn show(
+        &self,
+        id: &'static str,
+        change: (&'static str, &'static str),
+        lines: impl IntoIterator<Item = Stateful<Div>>,
+        cx: &mut Context<Options>,
+    ) -> AnyElement {
+        let (name, shown, label) = match self.changing {
+            Some(_) => (change.0, Icon::Check, change.1),
+            None => ("Add", Icon::Add, self.add),
+        };
+        let options = cx.entity();
+        let press = on_click(move |window, cx| options.update(cx, |o, cx| o.submit(window, cx)));
+        let submit = pressable("submit-name", name, press)
+            .size(px(30.))
+            .justify_center()
+            .rounded(px(6.))
+            .bg(color(theme::ELEVATED))
+            .border_color(color(theme::BORDER_STRONG))
+            .focus_visible(|s| s.border_color(color(theme::PRIMARY)))
+            .hover(|s| s.opacity(0.9))
+            .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+            .child(icon(shown, 16., theme::BRIGHT))
+            .test_support();
+        let lines: Vec<_> = lines.into_iter().collect();
+        let number = lines.len();
+        let lines = lines.into_iter().enumerate().map(|(n, line)| {
+            line.when(n + 1 < number, |d| {
+                d.border_b_1().border_color(color(theme::BORDER))
+            })
+        });
+        let list = div()
+            .id(id)
+            .mt(px(14.))
+            .flex_initial()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.list)
+            .rounded(px(6.))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::ELEVATED))
+            .children(lines);
+        let wrong = self.wrong.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(name_input(
+                        &self.field,
+                        label,
+                        wrong.is_some(),
+                        cx,
+                    )))
+                    .child(submit),
+            )
+            .children(wrong.map(|wrong| below(wrong, theme::RED)))
+            .when(number > 0, |d| d.child(list))
+            .into_any_element()
+    }
+}
+
+/// A button of a line. `n` is the number of the line.
+fn act(
+    id: &'static str,
+    n: usize,
+    name: String,
+    shown: Icon,
+    press: OnClick,
+) -> impl IntoElement + use<> {
+    let name = SharedString::from(name);
+    pressable((id, n), name.clone(), press)
+        .size(px(24.))
+        .justify_center()
+        .rounded(px(5.))
+        .hover(|s| s.bg(color(theme::BORDER_STRONG)))
+        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+        .child(icon(shown, 15., theme::MUTED))
+        .test_support()
 }
 
 pub struct Options {
     view: Entity<MainWindow>,
     tab: Tab,
     region: Entity<Regions>,
-    name: Entity<InputState>,
-    /// The profile whose name is in the field. None: the field is for a new one.
-    renaming: Option<ProfileName>,
-    wrong: Option<SharedString>,
-    list: ScrollHandle,
-    /// Of the line of each profile, to see which one has the focus.
-    lines: HashMap<ProfileName, FocusHandle>,
-    in_line: Option<usize>,
-    _changes: [Subscription; 3],
+    addresses: Names<AddressId>,
+    profiles: Names<ProfileName>,
+    _changes: [Subscription; 4],
 }
 
 impl Options {
@@ -59,29 +216,31 @@ impl Options {
         cx: &mut Context<Self>,
     ) -> Self {
         let region = regions(region, window, cx);
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Add a new named profile"));
-        let changes = [
-            cx.observe(&view, |_, _, cx| cx.notify()),
-            cx.subscribe(&region, Self::on_region),
-            cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
+        let addresses = Names::new("Add a new identity provider url", window, cx);
+        let profiles = Names::new("Add a new named profile", window, cx);
+        let on_field = |field, window: &mut Window, cx: &mut Context<Self>| {
+            cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => {
-                    this.wrong = None;
+                    this.addresses.wrong = None;
+                    this.profiles.wrong = None;
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
                 _ => {}
-            }),
+            })
+        };
+        let changes = [
+            cx.observe(&view, |_, _, cx| cx.notify()),
+            cx.subscribe(&region, Self::on_region),
+            on_field(&addresses.field, window, cx),
+            on_field(&profiles.field, window, cx),
         ];
         Self {
             view,
             tab: Tab::General,
             region,
-            name,
-            renaming: None,
-            wrong: None,
-            list: ScrollHandle::new(),
-            lines: HashMap::new(),
-            in_line: None,
+            addresses,
+            profiles,
             _changes: changes,
         }
     }
@@ -102,53 +261,145 @@ impl Options {
         }
     }
 
-    /// Adds the profile in the field, or gives another one this name.
+    /// Adds what is in the field, or gives a line this text.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = self.view.read(cx);
-        let command = match ProfileName::new(self.name.read(cx).value().trim()) {
-            Err(error) => Err(format!("{error}.")),
-            Ok(name) if self.renaming.as_ref() == Some(&name) => Ok(None),
-            Ok(name) if view.profiles().contains(&name) => {
-                Err("There is a profile with this name.".into())
-            }
-            Ok(to) => Ok(Some(match self.renaming.clone() {
-                Some(from) => Command::RenameProfile { from, to },
-                None => Command::AddProfile(to),
-            })),
+        let command = match self.tab {
+            Tab::General => return,
+            Tab::Addresses => self.address_command(cx),
+            Tab::Profiles => self.profile_command(cx),
         };
         match command {
             Ok(command) => {
                 if let Some(command) = command {
-                    view.send(command);
+                    self.view.read(cx).send(command);
                 }
                 self.back_to_adding(window, cx);
             }
             Err(wrong) => {
-                self.wrong = Some(wrong.into());
-                self.name.update(cx, |name, cx| name.focus(window, cx));
+                match self.tab {
+                    Tab::Addresses => self.addresses.refuse(wrong, window, cx),
+                    _ => self.profiles.refuse(wrong, window, cx),
+                }
                 cx.notify();
             }
         }
     }
 
-    fn rename(&mut self, profile: ProfileName, window: &mut Window, cx: &mut Context<Self>) {
-        self.name.update(cx, |name, cx| {
-            name.set_value(profile.to_string(), window, cx);
-            name.focus(window, cx);
-        });
-        self.renaming = Some(profile);
-        self.wrong = None;
-        cx.notify();
+    /// None when nothing changes.
+    fn profile_command(&self, cx: &App) -> Result<Option<Command>, String> {
+        let name = ProfileName::new(self.profiles.field.read(cx).value().trim());
+        let to = name.map_err(|error| format!("{error}."))?;
+        let changing = self.profiles.changing.clone();
+        if changing.as_ref() == Some(&to) {
+            return Ok(None);
+        }
+        if self.view.read(cx).profiles().contains(&to) {
+            return Err("There is a profile with this name.".into());
+        }
+        Ok(Some(match changing {
+            Some(from) => Command::RenameProfile { from, to },
+            None => Command::AddProfile(to),
+        }))
+    }
+
+    fn address_command(&self, cx: &App) -> Result<Option<Command>, String> {
+        let url = clean_url(&self.addresses.field.read(cx).value());
+        let url = url.map_err(|error| format!("{error}."))?;
+        let changing = self.addresses.changing;
+        let addresses = self.addresses(cx);
+        if let Some((there, _)) = addresses.iter().find(|(a, _)| a.url() == url) {
+            return if changing == Some(there.id()) {
+                Ok(None)
+            } else {
+                Err("This address is there already.".into())
+            };
+        }
+        Ok(Some(match changing {
+            Some(address) => Command::EditAddress { address, url },
+            None => Command::AddAddress(url),
+        }))
+    }
+
+    fn addresses(&self, cx: &App) -> Vec<(Address, Link)> {
+        let snapshot = self.view.read(cx).snapshot.as_ref();
+        snapshot.map(|s| s.addresses.clone()).unwrap_or_default()
+    }
+
+    /// Whether the field is for changing a line.
+    fn is_changing(&self) -> bool {
+        match self.tab {
+            Tab::General => false,
+            Tab::Addresses => self.addresses.changing.is_some(),
+            Tab::Profiles => self.profiles.changing.is_some(),
+        }
     }
 
     fn back_to_adding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.renaming = None;
-        self.wrong = None;
-        self.name.update(cx, |name, cx| {
-            name.set_value("", window, cx);
-            name.focus(window, cx);
-        });
+        match self.tab {
+            Tab::General => {}
+            Tab::Addresses => self.addresses.back_to_adding(window, cx),
+            Tab::Profiles => self.profiles.back_to_adding(window, cx),
+        }
         cx.notify();
+    }
+
+    fn rename(&mut self, profile: ProfileName, window: &mut Window, cx: &mut Context<Self>) {
+        let name = profile.to_string();
+        self.profiles.change(profile, name, window, cx);
+        cx.notify();
+    }
+
+    fn edit(&mut self, address: Address, window: &mut Window, cx: &mut Context<Self>) {
+        let url = address.url().to_owned();
+        self.addresses.change(address.id(), url, window, cx);
+        cx.notify();
+    }
+
+    fn log_out(&mut self, address: Address, window: &mut Window, cx: &mut Context<Self>) {
+        // Gets the focus back, as below.
+        self.back_to_adding(window, cx);
+        self.view.update(cx, |view, cx| {
+            let all = view.snapshot.iter().flat_map(|s| &s.sessions);
+            let of_address = all.filter(|(s, _)| s.address() == Some(address.id()));
+            let run = of_address.filter(|(_, state)| *state != State::Inactive);
+            let names: Vec<_> = run.map(|(s, _)| full_name(s)).collect();
+            let command = Command::LogOutOfAddress(address.id());
+            if names.is_empty() {
+                return view.send(command);
+            }
+            let content = move || {
+                let text = "These sessions stop:";
+                listed(text, &names).into_any_element()
+            };
+            let title = "Log out of this address?".into();
+            view.ask(title, Agree::LogOut, content, command, window, cx);
+        });
+    }
+
+    fn delete(&mut self, address: Address, window: &mut Window, cx: &mut Context<Self>) {
+        // Gets the focus back, as below.
+        self.back_to_adding(window, cx);
+        self.view.update(cx, |view, cx| {
+            let all = view.snapshot.iter().flat_map(|s| &s.sessions);
+            let of_address = all.filter(|(s, _)| s.address() == Some(address.id()));
+            let names: Vec<_> = of_address.map(|(s, _)| full_name(s)).collect();
+            if !names.is_empty() {
+                return in_use(names, window, cx);
+            }
+            let command = Command::DeleteAddress(address.id());
+            let url = SharedString::from(address.url().to_owned());
+            let content = move || {
+                let url = div()
+                    .font_family(theme::MONO)
+                    .text_px(12.)
+                    .line_height(px(18.))
+                    .text_color(color(theme::BRIGHT))
+                    .child(url.clone());
+                url.into_any_element()
+            };
+            let title = "Delete this address?".into();
+            view.ask(title, Agree::Delete, content, command, window, cx);
+        });
     }
 
     fn ask_to_delete(&mut self, profile: ProfileName, window: &mut Window, cx: &mut Context<Self>) {
@@ -200,81 +451,26 @@ impl Options {
             .into_any_element()
     }
 
-    fn profiles(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn show_profiles(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let options = cx.entity();
         let profiles = self.view.read(cx).profiles();
-        if self
-            .renaming
-            .as_ref()
-            .is_some_and(|p| !profiles.contains(p))
-        {
-            self.renaming = None;
-        }
-        self.lines.retain(|profile, _| profiles.contains(profile));
-        for profile in &profiles {
-            let lines = self.lines.entry(profile.clone());
-            lines.or_insert_with(|| cx.focus_handle());
-        }
-        let has_focus = |p: &ProfileName| self.lines[p].contains_focused(window, cx);
-        let in_line = profiles.iter().position(has_focus);
-        if let Some(line) = in_line.filter(|_| in_line != self.in_line) {
-            self.list.scroll_to_item(line);
-        }
-        self.in_line = in_line;
-
-        let (name, shown) = match self.renaming {
-            Some(_) => ("Rename", Icon::Check),
-            None => ("Add", Icon::Add),
-        };
-        let press = {
-            let options = options.clone();
-            on_click(move |window, cx| options.update(cx, |o, cx| o.submit(window, cx)))
-        };
-        let submit = pressable("submit-name", name, press)
-            .size(px(30.))
-            .justify_center()
-            .rounded(px(6.))
-            .bg(color(theme::ELEVATED))
-            .border_color(color(theme::BORDER_STRONG))
-            .focus_visible(|s| s.border_color(color(theme::PRIMARY)))
-            .hover(|s| s.opacity(0.9))
-            .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
-            .child(icon(shown, 16., theme::BRIGHT))
-            .test_support();
-        let label = match self.renaming {
-            Some(_) => "New name",
-            None => "Add a new named profile",
-        };
+        self.profiles.follow(&profiles, window, cx);
         let view = self.view.read(cx);
         let count = |profile: &ProfileName| {
             let all = view.snapshot.iter().flat_map(|s| &s.sessions);
             all.filter(|(s, _)| s.profile == *profile).count()
         };
-        let number = profiles.len();
         let lines = profiles.into_iter().enumerate().map(|(n, profile)| {
-            let act =
-                |what: &str,
-                 id: &'static str,
-                 shown: Icon,
-                 f: fn(&mut Self, ProfileName, &mut Window, &mut Context<Self>)| {
-                    let name = SharedString::from(format!("{what} {profile}"));
-                    let (options, profile) = (options.clone(), profile.clone());
-                    let press = on_click(move |window, cx| {
-                        options.update(cx, |o, cx| f(o, profile.clone(), window, cx));
-                    });
-                    pressable((id, n), name.clone(), press)
-                        .size(px(24.))
-                        .justify_center()
-                        .rounded(px(5.))
-                        .hover(|s| s.bg(color(theme::BORDER_STRONG)))
-                        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-                        .child(icon(shown, 15., theme::MUTED))
-                        .test_support()
-                };
+            let press = |f: fn(&mut Self, ProfileName, &mut Window, &mut Context<Self>)| {
+                let (options, profile) = (options.clone(), profile.clone());
+                on_click(move |window, cx| {
+                    options.update(cx, |o, cx| f(o, profile.clone(), window, cx));
+                })
+            };
             let own = !profile.is_default();
             div()
                 .id(("profile", n))
-                .track_focus(&self.lines[&profile])
+                .track_focus(&self.profiles.lines[&profile])
                 .h(px(38.))
                 .flex_shrink_0()
                 .pl(px(12.))
@@ -282,9 +478,6 @@ impl Options {
                 .flex()
                 .items_center()
                 .gap(px(2.))
-                .when(n + 1 < number, |d| {
-                    d.border_b_1().border_color(color(theme::BORDER))
-                })
                 .child(
                     div()
                         .flex_1()
@@ -303,48 +496,124 @@ impl Options {
                         .child(sessions(count(&profile), "")),
                 )
                 .when(own, |d| {
-                    d.child(act("Rename", "rename", Icon::Edit, Self::rename))
-                        .child(act("Delete", "remove", Icon::Trash, Self::ask_to_delete))
+                    let (rename, delete) = (press(Self::rename), press(Self::ask_to_delete));
+                    let name = format!("Rename {profile}");
+                    d.child(act("rename", n, name, Icon::Edit, rename))
+                        .child(act(
+                            "remove",
+                            n,
+                            format!("Delete {profile}"),
+                            Icon::Trash,
+                            delete,
+                        ))
                 })
         });
-        let list = div()
-            .id("profiles")
-            .mt(px(14.))
-            .flex_initial()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.list)
-            .rounded(px(6.))
-            .border_1()
-            .border_color(color(theme::BORDER_STRONG))
-            .bg(color(theme::ELEVATED))
-            .children(lines);
-        let wrong = self.wrong.clone();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
+        let lines: Vec<_> = lines.collect();
+        self.profiles
+            .show("profiles", ("Rename", "New name"), lines, cx)
+    }
+
+    fn show_addresses(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let options = cx.entity();
+        let addresses = self.addresses(cx);
+        let ids: Vec<_> = addresses.iter().map(|(a, _)| a.id()).collect();
+        self.addresses.follow(&ids, window, cx);
+        let view = self.view.read(cx);
+        let count = |id: AddressId| {
+            let all = view.snapshot.iter().flat_map(|s| &s.sessions);
+            all.filter(|(s, _)| s.address() == Some(id)).count()
+        };
+        let lines = addresses
+            .into_iter()
+            .enumerate()
+            .map(|(n, (address, link))| {
+                let press = |f: fn(&mut Self, Address, &mut Window, &mut Context<Self>)| {
+                    let (options, address) = (options.clone(), address.clone());
+                    on_click(move |window, cx| {
+                        options.update(cx, |o, cx| f(o, address.clone(), window, cx));
+                    })
+                };
+                let url = SharedString::from(address.url().to_owned());
+                let whole = url.clone();
+                let state = match link {
+                    Link::LoggedIn => "Logged in",
+                    Link::LoggedOut => "Logged out",
+                    Link::Busy => "Busy",
+                };
+                let dot = div().size(px(8.)).flex_shrink_0().rounded_full();
+                let dot = match link {
+                    Link::LoggedIn => dot.bg(color(theme::GREEN)),
+                    Link::Busy => dot.bg(color(theme::PRIMARY)),
+                    Link::LoggedOut => dot.border_1().border_color(color(theme::MUTED)),
+                };
+                let (edit, delete) = (press(Self::edit), press(Self::delete));
                 div()
+                    .id(("address", n))
+                    .track_focus(&self.addresses.lines[&address.id()])
+                    .h(px(50.))
+                    .flex_shrink_0()
+                    .pl(px(12.))
+                    .pr(px(6.))
                     .flex()
-                    .gap(px(8.))
+                    .items_center()
+                    .gap(px(2.))
                     .child(
                         div()
                             .flex_1()
-                            .child(name_input(&self.name, label, wrong.is_some(), cx)),
+                            .min_w_0()
+                            .mr(px(6.))
+                            .child(
+                                div()
+                                    .id(("url", n))
+                                    .truncate()
+                                    .font_family(theme::MONO)
+                                    .text_px(11.)
+                                    .line_height(px(14.))
+                                    .text_color(color(theme::BRIGHT))
+                                    // The end tells the pages of one company apart.
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(whole.clone()).build(window, cx)
+                                    })
+                                    .child(url.clone()),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(4.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .text_px(11.5)
+                                    .line_height(px(14.))
+                                    .text_color(color(theme::MUTED))
+                                    .child(dot)
+                                    .child(format!(
+                                        "{state} · {}",
+                                        sessions(count(address.id()), "")
+                                    )),
+                            ),
                     )
-                    .child(submit),
-            )
-            .children(wrong.map(|wrong| below(wrong, theme::RED)))
-            .child(list)
-            .into_any_element()
+                    .when(link == Link::LoggedIn, |d| {
+                        let name = format!("Log out of {url}");
+                        d.child(act("log-out", n, name, Icon::SignOut, press(Self::log_out)))
+                    })
+                    .child(act("edit", n, format!("Edit {url}"), Icon::Edit, edit))
+                    .child(act(
+                        "remove",
+                        n,
+                        format!("Delete {url}"),
+                        Icon::Trash,
+                        delete,
+                    ))
+            });
+        let lines: Vec<_> = lines.collect();
+        self.addresses
+            .show("addresses", ("Save", "New address"), lines, cx)
     }
 
     fn tab(&self, tab: Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (id, name, shown) = match tab {
             Tab::General => ("general", "General", Icon::Settings),
+            Tab::Addresses => ("addresses-tab", "IdP Url", Icon::Link),
             Tab::Profiles => ("profiles-tab", "Profiles", Icon::Account),
         };
         let current = self.tab == tab;
@@ -380,30 +649,57 @@ fn goes_back(names: &[String], runs: bool) -> AnyElement {
     if names.is_empty() {
         return "No session uses it.".into_any_element();
     }
-    let names = names.iter().cloned();
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child("These sessions go back to default:")
-        .child(
-            div()
-                .id("go-back")
-                .max_h(px(160.))
-                .overflow_y_scroll()
-                .line_height(px(20.))
-                .text_color(color(theme::BRIGHT))
-                .children(names.map(|name| div().truncate().child(name))),
-        )
+    listed("These sessions go back to default:", names)
         .when(runs, |d| d.child("The active one restarts."))
         .into_any_element()
+}
+
+fn listed(text: &'static str, names: &[String]) -> Div {
+    let names = names.iter().cloned();
+    div().flex().flex_col().gap(px(8.)).child(text).child(
+        div()
+            .id("listed")
+            .max_h(px(160.))
+            .overflow_y_scroll()
+            .line_height(px(20.))
+            .text_color(color(theme::BRIGHT))
+            .children(names.map(|name| div().truncate().child(name))),
+    )
+}
+
+/// An address is deleted only when no session needs it.
+fn in_use(names: Vec<String>, window: &mut Window, cx: &mut App) {
+    let focus = cx.focus_handle().tab_stop(true);
+    let first = focus.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let close = on_click(|window, cx| window.close_dialog(cx));
+        let content = listed("Sessions use this address:", &names);
+        dialog
+            .title("This address is needed")
+            .w(px(400.))
+            .close_button(false)
+            .on_ok(|_, window, cx| {
+                window.close_dialog(cx);
+                false
+            })
+            .child(content.text_color(color(theme::MUTED)))
+            .footer(
+                div().flex().justify_end().child(
+                    button("close", "Close", None, false, close)
+                        .test_support()
+                        .track_focus(&focus),
+                ),
+            )
+    });
+    window.focus(&first, cx);
 }
 
 impl Render for Options {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = match self.tab {
             Tab::General => self.general(),
-            Tab::Profiles => self.profiles(window, cx),
+            Tab::Addresses => self.show_addresses(window, cx),
+            Tab::Profiles => self.show_profiles(window, cx),
         };
         let done = on_click(|window, cx| window.close_dialog(cx));
         div()
@@ -425,6 +721,7 @@ impl Render for Options {
                     .border_b_1()
                     .border_color(color(theme::BORDER))
                     .child(self.tab(Tab::General, cx))
+                    .child(self.tab(Tab::Addresses, cx))
                     .child(self.tab(Tab::Profiles, cx)),
             )
             .child(
@@ -462,11 +759,11 @@ impl MainWindow {
                 .text_color(color(theme::BRIGHT))
                 .w(px(460.))
                 .on_cancel(move |_, window, cx| {
-                    let renames = escape.read(cx).renaming.is_some();
-                    if renames {
+                    let changing = escape.read(cx).is_changing();
+                    if changing {
                         escape.update(cx, |o, cx| o.back_to_adding(window, cx));
                     }
-                    !renames
+                    !changing
                 })
                 .child(options.clone())
         });

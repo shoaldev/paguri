@@ -10,11 +10,12 @@ use gpui_kit::{
     Window, div, px,
 };
 use jiff::ZonedDateTime;
+use paguri_core::address::AddressId;
 use paguri_core::integration::IntegrationId;
 use paguri_core::list::Column;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::Session;
-use paguri_service::{Error, Kind, Step};
+use paguri_service::{AwsError as Aws, Error, Kind, Step};
 
 use crate::assets::{Icon, icon};
 use crate::theme::{self, TextSize as _, color};
@@ -28,8 +29,8 @@ pub struct Message {
     pub stays: bool,
     pub title: String,
     pub text: String,
-    /// Offers to log in to this integration.
-    pub log_in: Option<IntegrationId>,
+    /// Offers to log in: the number of the integration or the address.
+    pub log_in: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,9 +52,9 @@ impl Message {
         }
     }
 
-    fn with_log_in(mut self, id: IntegrationId) -> Self {
+    fn with_log_in(mut self, number: u64) -> Self {
         self.stays = true;
-        self.log_in = Some(id);
+        self.log_in = Some(number);
         self
     }
 }
@@ -62,6 +63,15 @@ impl Message {
 pub fn sessions(number: usize, which: &str) -> String {
     let s = if number == 1 { "" } else { "s" };
     format!("{number} {which}session{s}")
+}
+
+/// "A", "A and B", "A, B and C", and only their number when there are more.
+pub fn names(all: &[&str]) -> String {
+    match all {
+        [one] => (*one).to_owned(),
+        [first @ .., last] if all.len() <= 3 => format!("{} and {last}", first.join(", ")),
+        _ => sessions(all.len(), ""),
+    }
 }
 
 /// Hours and minutes where the computer is.
@@ -73,7 +83,7 @@ pub fn local_time(time: SystemTime) -> String {
 pub fn login_ends(id: IntegrationId, alias: &str, time: &str, active: usize) -> Message {
     let title = titled(Some(alias), &format!("login ends at {time}"));
     let text = format!("{} will stop.", sessions(active, "active "));
-    Message::new(Level::Warning, title, text).with_log_in(id)
+    Message::new(Level::Warning, title, text).with_log_in(id.number())
 }
 
 pub fn login_ended(id: IntegrationId, alias: &str, stopped: usize) -> Message {
@@ -81,7 +91,15 @@ pub fn login_ended(id: IntegrationId, alias: &str, stopped: usize) -> Message {
         "{} stopped. Start one to log in again.",
         sessions(stopped, "")
     );
-    Message::new(Level::Warning, titled(Some(alias), "login ended"), text).with_log_in(id)
+    Message::new(Level::Warning, titled(Some(alias), "login ended"), text).with_log_in(id.number())
+}
+
+/// The company wants the person before the keys end.
+pub fn login_needed(id: AddressId, active: &[&str], ends_at: SystemTime) -> Message {
+    let work = if active.len() == 1 { "works" } else { "work" };
+    let text = format!("{} {work} until {}.", names(active), local_time(ends_at));
+    let title = "Your company wants you to log in again".into();
+    Message::new(Level::Warning, title, text).with_log_in(id.number())
 }
 
 pub fn no_roles(alias: &str) -> Message {
@@ -154,6 +172,13 @@ pub fn failed(alias: Option<&str>, renewing: bool, error: &Error) -> Message {
             "stopped",
             "Another program changed the profile. Start the session again.".into(),
         ),
+        (Error::NoBrowser, _) => (true, "no browser for the login", sentence()),
+        (Error::LoginNotFinished, _) => (true, "the login did not finish", sentence()),
+        (Error::LoginWindowOpen, _) => (true, "the login window is still open", sentence()),
+        (Error::NoRole, _) => (true, "no role for AWS", sentence()),
+        (Error::Aws(Aws::LoginRefused), _) => (true, "AWS refused the login", sentence()),
+        (Error::Aws(Aws::LoginTooOld), _) => (true, "the login was too old", sentence()),
+        (Error::Aws(Aws::RegionOff), _) => (true, "the region is off", sentence()),
         (_, Kind::AccessDenied) => (
             true,
             "access denied",
@@ -241,10 +266,10 @@ pub fn show(
         .border_color(color(theme::BORDER_STRONG))
         .content(move |_, _, cx| {
             let note = cx.entity();
-            let log_in = message.log_in.map(|id| {
+            let log_in = message.log_in.map(|number| {
                 let (note, view) = (note.clone(), view.clone());
                 let press = on_click(move |window, cx| {
-                    let _ = view.update(cx, |v, _| v.log_in(id.number()));
+                    let _ = view.update(cx, |v, _| v.log_in(number));
                     note.update(cx, |note, cx| note.dismiss(window, cx));
                 });
                 button("log-in-again", "Log in", None, false, press)
@@ -302,7 +327,6 @@ pub fn show(
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use paguri_aws::Error as Aws;
     use paguri_core::Error as Core;
     use paguri_core::session::SessionKind;
     use paguri_core::workspace::Workspace;
@@ -373,6 +397,49 @@ mod tests {
                 true,
                 "cannot use the file",
                 "/x/credentials is in use",
+            ),
+            (
+                starting(Error::NoBrowser),
+                true,
+                "no browser for the login",
+                "Install Chrome, Edge, Brave or Chromium.",
+            ),
+            (
+                starting(Aws::LoginRefused),
+                true,
+                "AWS refused the login",
+                "The identity provider or the role does not accept it. Check both with your \
+                 administrator.",
+            ),
+            (
+                starting(Aws::LoginTooOld),
+                true,
+                "the login was too old",
+                "Check the clock",
+            ),
+            (
+                starting(Aws::RegionOff),
+                true,
+                "the region is off",
+                "This region is not switched on",
+            ),
+            (
+                starting(Error::LoginNotFinished),
+                true,
+                "the login did not finish",
+                "Start the session again and choose Continue",
+            ),
+            (
+                starting(Error::LoginWindowOpen),
+                true,
+                "the login window is still open",
+                "Close the browser window",
+            ),
+            (
+                starting(Error::NoRole),
+                true,
+                "no role for AWS",
+                "Your login includes no role in AWS.",
             ),
             (
                 starting(Core::WrongInput("No")),
@@ -488,6 +555,15 @@ mod tests {
         );
         assert_eq!((message.level, message.stays), (Level::Information, false));
         assert_eq!(full_name(&add("CI User", SessionKind::IamUser)), "CI User");
+    }
+
+    #[test]
+    fn names_a_few() {
+        assert_eq!(names(&["A"]), "A");
+        assert_eq!(names(&["A", "B"]), "A and B");
+        assert_eq!(names(&["A", "B", "C"]), "A, B and C");
+        assert_eq!(names(&["A", "B", "C", "D"]), "4 sessions");
+        assert_eq!(names(&[]), "0 sessions");
     }
 
     #[test]

@@ -57,6 +57,7 @@ fn config(folder: &Path, during: Damage) -> Config {
             })
         }),
         sso: common::Aws::new(0, false).sso(),
+        saml: common::saml(),
         now: Arc::new(SystemTime::now),
     }
 }

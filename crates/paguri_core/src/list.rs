@@ -1,6 +1,6 @@
 //! Which sessions a list shows, and in what order (004, data-model.md, Rows).
 
-use crate::session::{Session, SessionKind, State};
+use crate::session::{Session, SessionKind, State, role_name};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
@@ -43,10 +43,12 @@ impl Column {
             Self::Session => &session.alias,
             Self::Role => match &session.kind {
                 SessionKind::SingleSignOn { role, .. } => role,
+                SessionKind::Federated { role_arn, .. } => role_name(role_arn),
                 SessionKind::IamRoleChained | SessionKind::IamUser => "",
             },
             Self::Provider => match session.kind {
                 SessionKind::SingleSignOn { .. } => "AWS Single Sign-On",
+                SessionKind::Federated { .. } => "IAM Role Federated",
                 SessionKind::IamRoleChained => "IAM Role Chained",
                 SessionKind::IamUser => "IAM User",
             },
@@ -187,6 +189,18 @@ mod tests {
         assert_eq!(sorted(&sessions, Column::Region, true), [3, 1, 2, 0]);
         assert_eq!(sorted(&sessions, Column::Provider, true)[0], 3);
         assert_eq!(sorted(&sessions, Column::Profile, false)[0], 3);
+    }
+
+    #[test]
+    fn a_federated_session_shows_the_name_of_its_role() {
+        let (mut session, _) = session(1, "Shop", "", "default", "eu-west-1");
+        session.kind = SessionKind::Federated {
+            address: crate::address::AddressId(2),
+            role_arn: "arn:aws:iam::111122223333:role/team/Developer".into(),
+            provider_arn: "arn:aws:iam::111122223333:saml-provider/Example".into(),
+        };
+        assert_eq!(Column::Role.text(&session), "Developer");
+        assert_eq!(Column::Provider.text(&session), "IAM Role Federated");
     }
 
     #[test]

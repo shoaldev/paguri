@@ -83,6 +83,11 @@ impl MainWindow {
             on_click(move |window, cx| view.update(cx, |v, cx| v.open_options(window, cx)));
         // Without a service there is nothing to choose.
         let options = options.filter(|_| self.snapshot.is_some());
+        let view = cx.entity();
+        let add = on_click(move |window, cx| {
+            view.update(cx, |v, cx| v.open_session_form(None, window, cx));
+        });
+        let add = add.filter(|_| self.snapshot.is_some());
         div()
             .h_full()
             .flex_1()
@@ -96,7 +101,7 @@ impl MainWindow {
                 "Add Session",
                 Icon::Add,
                 18.,
-                None,
+                add,
             ))
             .child(div().flex_1())
             .child(icon_button("filter", "Filter", Icon::Filter, 16., None))

@@ -189,6 +189,7 @@ impl TableDelegate for Sessions {
             Column::Provider => {
                 let token = match session.kind {
                     SessionKind::SingleSignOn { .. } => theme::PRIMARY,
+                    SessionKind::Federated { .. } => theme::CYAN,
                     SessionKind::IamRoleChained => theme::PURPLE,
                     SessionKind::IamUser => theme::ORANGE,
                 };
@@ -378,6 +379,7 @@ impl MainWindow {
         } else {
             Icon::Stop
         };
+        let can_edit = session.address().is_some();
         let view = cx.entity();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let item =
@@ -404,6 +406,11 @@ impl MainWindow {
                 })
                 .separator()
                 .item(item(pin, Icon::Pin, |v, id, _, _| v.toggle_pin(id)))
+                .when(can_edit, |menu| {
+                    menu.item(item("Edit Session", Icon::Edit, |v, id, window, cx| {
+                        v.open_session_form(Some(id), window, cx);
+                    }))
+                })
                 .item(item("Delete Session", Icon::Trash, Self::ask_to_delete))
         });
         let back = self.table.focus_handle(cx);

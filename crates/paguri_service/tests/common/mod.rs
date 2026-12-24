@@ -4,16 +4,21 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use paguri_aws::Client;
 use paguri_aws::stand_in::{Answer, Request};
+use paguri_aws::{Client, LoginResponse};
+use paguri_core::session::LoginRole;
 use paguri_service::Error;
+use paguri_service::browser::{Browser, Work};
 use paguri_service::keychain::Keychain;
+use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::json;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 pub const ACCOUNT: &str = "111122223333";
@@ -230,4 +235,248 @@ fn answer(aws: &mut Behavior, request: &Request, now: SystemTime) -> Answer {
         () => panic!("{request:?}"),
     };
     Answer::Ok(body.to_string())
+}
+
+pub const PAGE: &str = "https://login.example.com/saml/aws";
+const PROVIDER: &str = "arn:aws:iam::111122223333:saml-provider/Example";
+
+/// The ARN of a role in the test account.
+pub fn role(name: &str) -> LoginRole {
+    LoginRole {
+        role_arn: format!("arn:aws:iam::{ACCOUNT}:role/{name}"),
+        provider_arn: PROVIDER.into(),
+    }
+}
+
+/// A company whose people log in on its own page, the browser that shows it, and AWS behind it.
+#[derive(Clone)]
+pub struct Company(Arc<Mutex<Page>>, Clock);
+
+pub struct Page {
+    /// The browser profile has a login that is valid.
+    pub logged_in: bool,
+    /// None: only AWS can read them.
+    pub roles: Option<Vec<LoginRole>>,
+    pub browser: bool,
+    /// The name of the error with which AWS refuses.
+    pub refuses: Option<&'static str>,
+    pub deletes: bool,
+    /// Windows that were opened, that are open, and that were asked for again.
+    pub windows: usize,
+    pub open: usize,
+    pub shown: usize,
+    /// Browsers without a window: how many were started, and how many run.
+    pub silent: usize,
+    pub running: usize,
+    pub forgotten: usize,
+    pub asked: Vec<Request>,
+    closed: Arc<Notify>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Company {
+    pub fn new(aws: &Aws) -> Self {
+        let page = Page {
+            logged_in: false,
+            roles: Some(vec![role("Developer"), role("ReadOnly")]),
+            browser: true,
+            refuses: None,
+            deletes: true,
+            windows: 0,
+            open: 0,
+            shown: 0,
+            silent: 0,
+            running: 0,
+            forgotten: 0,
+            asked: Vec::new(),
+            closed: Arc::default(),
+            turn: Arc::default(),
+        };
+        Self(Arc::new(Mutex::new(page)), aws.clock.clone())
+    }
+
+    pub fn page(&self) -> std::sync::MutexGuard<'_, Page> {
+        self.0.lock().unwrap()
+    }
+
+    /// The process of the browser ends with its window, as on Windows and Linux.
+    pub fn close_window(&self) {
+        self.page().closed.notify_waiters();
+    }
+
+    pub fn saml(&self, folder: &Path) -> Saml {
+        let (page, clock) = (self.0.clone(), self.1.clone());
+        let connect = move |region: &str| {
+            let (page, clock) = (page.clone(), clock.clone());
+            Client::stand_in(region, move |request| {
+                let mut page = page.lock().unwrap();
+                page.asked.push(request);
+                let answer = match page.refuses {
+                    Some("") => Answer::NoConnection,
+                    Some(code) => Answer::Error(
+                        400,
+                        code,
+                        format!(
+                            "<ErrorResponse><Error><Code>{code}</Code><Message>HIDDEN</Message></Error></ErrorResponse>"
+                        ),
+                    ),
+                    None => Answer::Ok(saml_keys(clock.now())),
+                };
+                async { answer }
+            })
+        };
+        Saml::new(self.clone(), connect, folder)
+    }
+}
+
+/// For tests that have no company.
+pub fn saml() -> Saml {
+    Company::new(&Aws::new(0, false)).saml(Path::new("unused"))
+}
+
+fn saml_keys(now: SystemTime) -> String {
+    let end = now + Duration::from_secs(HOUR);
+    let seconds = end.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    // Days since 1970 to a date, after Howard Hinnant.
+    let (days, time) = ((seconds / 86400) as i64 + 719_468, seconds % 86400);
+    let era = days / 146_097;
+    let of_era = days % 146_097;
+    let year = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month + 2) / 5 + 1;
+    let (year, month) = match month {
+        0..10 => (year + era * 400, month + 3),
+        _ => (year + era * 400 + 1, month - 9),
+    };
+    let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
+    format!(
+        "<AssumeRoleWithSAMLResponse><AssumeRoleWithSAMLResult><Credentials>\
+         <AccessKeyId>ASIAEXAMPLE</AccessKeyId><SecretAccessKey>HIDDEN-k</SecretAccessKey>\
+         <SessionToken>HIDDEN-t</SessionToken>\
+         <Expiration>{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z</Expiration>\
+         </Credentials></AssumeRoleWithSAMLResult></AssumeRoleWithSAMLResponse>"
+    )
+}
+
+/// The form that the page sends to AWS.
+pub fn login_form(roles: Option<&[LoginRole]>) -> String {
+    let xml = match roles {
+        None => "<Response><EncryptedAssertion>HIDDEN</EncryptedAssertion></Response>".into(),
+        Some(roles) => {
+            let value = |r: &LoginRole| {
+                let LoginRole {
+                    role_arn,
+                    provider_arn,
+                } = r;
+                format!("<AttributeValue>{role_arn},{provider_arn}</AttributeValue>")
+            };
+            let values: String = roles.iter().map(value).collect();
+            format!(
+                "<Response><Subject>HIDDEN</Subject>\
+                 <Attribute Name=\"https://aws.amazon.com/SAML/Attributes/Role\">{values}</Attribute></Response>"
+            )
+        }
+    };
+    let text = base64(xml.as_bytes())
+        .replace('+', "%2B")
+        .replace('=', "%3D");
+    format!("SAMLResponse={text}")
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for part in bytes.chunks(3) {
+        let bits = (0..3).fold(0, |n, i| {
+            n << 8 | part.get(i).copied().unwrap_or(0) as usize
+        });
+        for i in 0..4 {
+            let digit = DIGITS[bits >> (18 - 6 * i) & 63] as char;
+            text.push(if i <= part.len() { digit } else { '=' });
+        }
+    }
+    text
+}
+
+/// Counts while it lives.
+struct Count(Arc<Mutex<Page>>, fn(&mut Page) -> &mut usize);
+
+impl Count {
+    fn new(page: &Arc<Mutex<Page>>, what: fn(&mut Page) -> &mut usize) -> Self {
+        *what(&mut page.lock().unwrap()) += 1;
+        Self(page.clone(), what)
+    }
+}
+
+impl Drop for Count {
+    fn drop(&mut self) {
+        *(self.1)(&mut self.0.lock().unwrap()) -= 1;
+    }
+}
+
+impl Browser for Company {
+    fn open(&self, url: &str, _: &Path) -> Work<()> {
+        assert!(url.starts_with("https://"));
+        let page = self.0.clone();
+        Box::pin(async move {
+            let turn = page.lock().unwrap().turn.clone();
+            let _turn = turn.lock().await;
+            let closed = {
+                let mut page = page.lock().unwrap();
+                if !page.browser {
+                    return Err(Error::NoBrowser);
+                }
+                page.windows += 1;
+                page.closed.clone()
+            };
+            let _open = Count::new(&page, |p| &mut p.open);
+            closed.notified().await;
+            Ok(())
+        })
+    }
+
+    fn show(&self, _: &str, _: &Path) {
+        self.page().shown += 1;
+    }
+
+    fn response(&self, _: &str, _: &Path, time: Duration) -> Work<LoginResponse> {
+        let page = self.0.clone();
+        Box::pin(async move {
+            let turn = page.lock().unwrap().turn.clone();
+            let _turn = turn.lock().await;
+            page.lock().unwrap().silent += 1;
+            let _running = Count::new(&page, |p| &mut p.running);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let form = {
+                let page = page.lock().unwrap();
+                match (page.browser, page.logged_in) {
+                    (false, _) => return Err(Error::NoBrowser),
+                    (true, true) => Some(login_form(page.roles.as_deref())),
+                    (true, false) => None,
+                }
+            };
+            let Some(form) = form else {
+                tokio::time::sleep(time).await;
+                return Err(Error::LoginNotFinished);
+            };
+            Ok(LoginResponse::from_form(&form)?)
+        })
+    }
+
+    fn forget(&self, folder: &Path) -> Work<()> {
+        let (page, folder) = (self.0.clone(), folder.to_owned());
+        Box::pin(async move {
+            let turn = page.lock().unwrap().turn.clone();
+            let _turn = turn.lock().await;
+            let mut page = page.lock().unwrap();
+            if !page.deletes {
+                let kind = std::io::ErrorKind::PermissionDenied;
+                return Err(paguri_core::Error::NotWritable { path: folder, kind }.into());
+            }
+            page.forgotten += 1;
+            page.logged_in = false;
+            Ok(())
+        })
+    }
 }

@@ -344,7 +344,12 @@ impl MainWindow {
                     on_escape(cx);
                     false
                 })
-                .child(waiting(&shown.code, buttons))
+                .child(waiting(
+                    "Finish the login in your browser",
+                    "Check that the code on the AWS page is the same, then allow access.",
+                    Some(&shown.code),
+                    buttons,
+                ))
         });
         self.waiting = Some((id, code));
     }
@@ -357,7 +362,13 @@ fn open_page(code: &Code, cx: &gpui_kit::App) {
     }
 }
 
-fn waiting(code: &str, buttons: impl IntoElement) -> AnyElement {
+/// Paguri can only wait for the person.
+pub fn waiting(
+    title: &'static str,
+    text: &'static str,
+    code: Option<&str>,
+    buttons: impl IntoElement,
+) -> AnyElement {
     div()
         .id("log-in")
         .py(px(24.))
@@ -372,17 +383,17 @@ fn waiting(code: &str, buttons: impl IntoElement) -> AnyElement {
                 .text_px(16.)
                 .font_semibold()
                 .text_color(color(theme::BRIGHT))
-                .child("Finish the login in your browser"),
+                .child(title),
         )
         .child(
             div()
-                .w(px(290.))
+                .w(px(if code.is_some() { 290. } else { 320. }))
                 .text_center()
                 .line_height(px(20.))
                 .text_color(color(theme::MUTED))
-                .child("Check that the code on the AWS page is the same, then allow access."),
+                .child(text),
         )
-        .child(
+        .children(code.map(|code| {
             div()
                 .px(px(16.))
                 .py(px(8.))
@@ -391,8 +402,8 @@ fn waiting(code: &str, buttons: impl IntoElement) -> AnyElement {
                 .font_family(theme::MONO)
                 .text_px(20.)
                 .text_color(color(theme::BRIGHT))
-                .child(code.to_owned()),
-        )
+                .child(code.to_owned())
+        }))
         .child(buttons)
         .test_support()
         .into_any_element()

@@ -35,6 +35,7 @@ macro_rules! icons {
 icons! {
     Account => "account",
     Add => "add",
+    Browser => "browser",
     Check => "check",
     ChevronDown => "chevron-down",
     ChevronRight => "chevron-right",
@@ -51,6 +52,7 @@ icons! {
     Info => "info",
     Sidebar => "layout-sidebar-left",
     WebConsole => "link-external",
+    Link => "link",
     List => "list-flat",
     Loading => "loading",
     Pin => "pinned",

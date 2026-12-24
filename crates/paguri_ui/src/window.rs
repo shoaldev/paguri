@@ -18,6 +18,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyBinding, NoAction, ParentElement as _, Pixels, Point,
     Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds, actions, div, px,
 };
+use paguri_core::address::{Address, AddressId};
 use paguri_core::integration::{Integration, IntegrationId};
 use paguri_core::layout::{Layout, Mode, Place};
 use paguri_core::list::{self, Column, Section, Sort};
@@ -28,6 +29,7 @@ use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Snapsho
 use crate::assets::{Icon, mark};
 use crate::change::Change;
 use crate::integration_form::Form;
+use crate::session_form::SessionForm;
 use crate::table::{self, Sessions};
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{button, on_click, quiet_button};
@@ -86,6 +88,7 @@ pub fn pin_name(session: &Session) -> &'static str {
 #[derive(Clone, Copy)]
 pub(crate) enum Agree {
     Delete,
+    LogOut,
     Replace,
 }
 
@@ -116,6 +119,9 @@ pub struct MainWindow {
     pub(crate) questions: HashMap<SessionId, DialogId>,
     /// The login window, and the code it shows.
     pub(crate) waiting: Option<(DialogId, Code)>,
+    pub(crate) session_form: Option<(DialogId, Entity<SessionForm>)>,
+    /// The dialog beside the browser window with this page.
+    pub(crate) login_window: Option<(DialogId, AddressId)>,
     /// Has the focus while no part of the window can have it, so that keys still reach the window.
     pub(crate) focus: FocusHandle,
     _subscriptions: [Subscription; 6],
@@ -191,6 +197,8 @@ impl MainWindow {
             change: None,
             questions: HashMap::new(),
             waiting: None,
+            session_form: None,
+            login_window: None,
             focus,
             _subscriptions: subscriptions,
         }
@@ -208,8 +216,13 @@ impl MainWindow {
         let (message, about) = match event {
             Event::Changed(snapshot) => {
                 let old = self.snapshot.replace(snapshot);
-                self.forget_the_end(old.and_then(|s| s.login), window, cx);
+                if let Some(old) = old {
+                    self.forget_the_end(old.login, window, cx);
+                    self.forget_the_need(&old.addresses, window, cx);
+                }
+                self.follow_session_form(window, cx);
                 self.follow_login(window, cx);
+                self.follow_login_window(window, cx);
                 self.follow_change(window, cx);
                 return self.refresh(cx);
             }
@@ -222,6 +235,19 @@ impl MainWindow {
                 }
                 return;
             }
+            Event::Failed {
+                about: About::SessionForm,
+                error,
+            } if self.session_form.is_some() => {
+                if let Some((_, form)) = &self.session_form {
+                    form.update(cx, |form, cx| form.failed(&error, cx));
+                }
+                return;
+            }
+            Event::Failed {
+                about: About::Address(id),
+                error,
+            } => (messages::failed(None, false, &error), id.number()),
             Event::Failed {
                 about: About::Integration(id, step),
                 error,
@@ -268,6 +294,20 @@ impl MainWindow {
                     id.number(),
                 )
             }
+            Event::LoginNeeded {
+                address,
+                ends_at,
+                sessions,
+            } => {
+                let names = sessions.iter().filter_map(|id| now(*id));
+                let names: Vec<_> = names.map(|(alias, _)| alias).collect();
+                let message = messages::login_needed(address, &names, ends_at);
+                notifications::login_needed(address, &message, cx);
+                (message, address.number())
+            }
+            Event::ChooseRole { session, roles } => {
+                return self.choose_role(session, roles, window, cx);
+            }
             Event::NoRoles(id) => (messages::no_roles(alias(id)), id.number()),
             Event::StoppedByAnother {
                 stopped,
@@ -300,7 +340,24 @@ impl MainWindow {
             .is_some_and(|(_, link)| *link == Link::Busy);
         if works && now.and_then(|l| l.integration) != Some(id) {
             messages::take_back(id.number(), window, cx);
-            notifications::take_back(id, cx);
+            notifications::take_back(id.number(), cx);
+        }
+    }
+
+    /// The same for the pages of companies.
+    fn forget_the_need(
+        &self,
+        old: &[(Address, Link)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let addresses = self.snapshot.iter().flat_map(|s| &s.addresses);
+        for (address, _) in addresses.filter(|(a, _)| a.logged_in()) {
+            let id = address.id();
+            if old.iter().any(|(a, _)| a.id() == id && !a.logged_in()) {
+                messages::take_back(id.number(), window, cx);
+                notifications::take_back(id.number(), cx);
+            }
         }
     }
 
@@ -393,8 +450,12 @@ impl MainWindow {
         }
     }
 
-    /// By the number of the integration.
+    /// By the number of an integration or an address, which are never the same.
     pub(crate) fn log_in(&self, number: u64) {
+        let mut addresses = self.snapshot.iter().flat_map(|s| &s.addresses);
+        if let Some((address, _)) = addresses.find(|(a, _)| a.id().number() == number) {
+            return self.send(Command::LogInToAddress(address.id()));
+        }
         let mut all = self.snapshot.iter().flat_map(|s| &s.integrations);
         if let Some((integration, _)) = all.find(|(i, _)| i.id().number() == number) {
             self.send(Command::LogIn(integration.id()));
@@ -448,7 +509,7 @@ impl MainWindow {
             SessionKind::SingleSignOn { .. } => {
                 "It stops if it is active. The next sync of its integration brings it back."
             }
-            SessionKind::IamRoleChained | SessionKind::IamUser => {
+            SessionKind::Federated { .. } | SessionKind::IamRoleChained | SessionKind::IamUser => {
                 "It stops if it is active. It cannot be brought back."
             }
         };
@@ -471,6 +532,11 @@ impl MainWindow {
         let (cancel, yes) = (cx.focus_handle(), cx.focus_handle());
         let (cancel, yes) = (cancel.tab_stop(true), yes.tab_stop(true));
         let first = cancel.clone();
+        let name = match agree {
+            Agree::Delete => "Delete",
+            Agree::LogOut => "Log out",
+            Agree::Replace => "Replace",
+        };
         self.close_menu(window, cx);
         let id = window.open_dialog(cx, move |dialog, _, _| {
             let confirm = {
@@ -499,7 +565,7 @@ impl MainWindow {
                 })
                 .child(div().text_color(color(theme::MUTED)).child(content()))
                 .footer(match agree {
-                    Agree::Delete => div()
+                    Agree::Delete | Agree::LogOut => div()
                         .flex()
                         .justify_end()
                         .gap(px(8.))
@@ -509,7 +575,7 @@ impl MainWindow {
                                 .track_focus(&cancel),
                         )
                         .child(
-                            button("delete-it", "Delete", None, true, press)
+                            button("agree", name, None, true, press)
                                 .test_support()
                                 .track_focus(&yes),
                         ),
@@ -517,7 +583,7 @@ impl MainWindow {
                         .flex()
                         .gap(px(8.))
                         .child(
-                            button("replace-it", "Replace", None, true, press)
+                            button("agree", name, None, true, press)
                                 .test_support()
                                 .track_focus(&yes),
                         )
@@ -601,6 +667,10 @@ impl MainWindow {
             let open = on_click(move |window, cx| {
                 view.update(cx, |v, cx| v.open_form(None, window, cx));
             });
+            let view = cx.entity();
+            let by_hand = on_click(move |window, cx| {
+                view.update(cx, |v, cx| v.open_session_form(None, window, cx));
+            });
             let buttons = div()
                 .mt(px(4.))
                 .flex()
@@ -608,7 +678,7 @@ impl MainWindow {
                 .child(
                     button("first-integration", "Add Integration", add, true, open).test_support(),
                 )
-                .child(button("first-session", "Add Session", add, false, None).test_support());
+                .child(button("first-session", "Add Session", add, false, by_hand).test_support());
             let middle = middle("first-run", "No sessions yet", text.into());
             return content.child(middle.child(buttons));
         }

@@ -14,7 +14,9 @@ use paguri_core::integration::{Integration, clean_start_url};
 use paguri_core::list::Column;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{SessionId, State};
+use paguri_service::browser::SystemBrowser;
 use paguri_service::keychain::SystemKeychain;
+use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
 use paguri_service::{Command, Config, Event, Link, Service, Snapshot};
 use tokio::runtime::Runtime;
@@ -51,8 +53,9 @@ fn run() -> Result<()> {
     let sso = Sso::new(SystemKeychain::new("dev.coris.paguri.dev"), Client::new);
     let home = std::env::home_dir().ok_or("There is no home folder")?;
     let variable = |name| std::env::var_os(name);
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/paguri-dev");
     let service = Service::start(Config {
-        folder: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/paguri-dev"),
+        folder: folder.clone(),
         paths: Paths::new(
             variable("AWS_SHARED_CREDENTIALS_FILE").as_deref(),
             variable("AWS_CONFIG_FILE").as_deref(),
@@ -60,6 +63,7 @@ fn run() -> Result<()> {
         ),
         source: sso.source(),
         sso: sso.clone(),
+        saml: Saml::new(SystemBrowser::default(), Client::new, &folder),
         now: Arc::new(SystemTime::now),
     })?;
     let mut app = App {

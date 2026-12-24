@@ -3,11 +3,14 @@
 mod action_bar;
 mod assets;
 mod change;
+mod choose_role;
 mod fields;
 mod integration_form;
+mod login_window;
 mod messages;
 mod notifications;
 mod options;
+mod session_form;
 mod sidebar;
 mod table;
 #[cfg(test)]

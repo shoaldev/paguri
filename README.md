@@ -8,8 +8,10 @@ Terraform, sops or kustomize can use its named profile. It works like Leapp, is 
 [Coris](https://github.com/shoaldev/coris).
 
 **Status:** the window signs in to AWS Single Sign-On, lists every role as a session and starts it
-under a named profile of your choice (002 to 006). IAM sessions and the tray come next (007 and 008). To look around without an AWS account, use
-[made-up sessions](specs/006-named-profiles/quickstart.md). The order of work is in
+under a named profile of your choice (002 to 006). For a company that signs in with SAML, add an IAM Role Federated session
+(012): it needs Chrome, Edge, Brave or Chromium, and after the login in the small browser window you choose Continue in
+Paguri. Other IAM sessions and the tray come next (007 and 008). To look around without an AWS account, use
+[made-up sessions](specs/012-iam-role-federated/quickstart.md). The order of work is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#milestones).
 
 The name comes from *Pagurus*, the hermit crab, which borrows a shell and moves to another.

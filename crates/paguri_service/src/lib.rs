@@ -1,7 +1,10 @@
 //! Runs the sessions. It owns the state; the window and the tray send commands and read events.
 
+mod addresses;
+pub mod browser;
 mod integrations;
 pub mod keychain;
+pub mod saml;
 mod sessions;
 pub mod sso;
 
@@ -11,21 +14,23 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::SystemTime;
 
+use paguri_core::address::{Address, AddressId};
 use paguri_core::aws_files::{Agreement, Paths, Question};
 use paguri_core::integration::{Integration, IntegrationId};
 use paguri_core::keys::Keys;
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{Session, SessionId, SessionKind, State};
+use paguri_core::session::{Federated, LoginRole, Session, SessionId, SessionKind, State};
 use paguri_core::workspace::{Store, Workspace};
 use tokio::sync::mpsc;
 
-pub use paguri_aws::Code;
+pub use paguri_aws::{Code, Error as AwsError};
 pub use sessions::Runner;
 
+use crate::saml::Saml;
 use crate::sso::Sso;
 
 pub type KeysFuture = Pin<Box<dyn Future<Output = Result<Keys, Error>> + Send>>;
-/// Gets keys for a session: `sso::Sso::source`, or what a test answers.
+/// Gets keys for a session: `sso::Sso::source` in `saml::Saml::source`, or what a test answers.
 pub type Source = Arc<dyn Fn(&Workspace, Session) -> KeysFuture + Send + Sync>;
 
 pub struct Config {
@@ -35,6 +40,8 @@ pub struct Config {
     pub source: Source,
     /// Logs in to the integrations and lists their roles.
     pub sso: Sso,
+    /// Logs in on the pages of companies.
+    pub saml: Saml,
     /// The clock of the system; tests pass their own.
     pub now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
@@ -55,7 +62,7 @@ pub enum Command {
     Sync(IntegrationId),
     /// Also when the person is still logged in; then syncs.
     LogIn(IntegrationId),
-    /// The one that waits for the person, and those behind it.
+    /// The one that waits for the person, on a page of a company too, and those behind it.
     CancelLogIn,
     /// Removes the sessions and remembers what the person set for them.
     LogOut(IntegrationId),
@@ -66,6 +73,32 @@ pub enum Command {
         profile: ProfileName,
         region: String,
     },
+    /// Adds its address and its profile if they are new.
+    AddFederated(Federated),
+    EditFederated {
+        session: SessionId,
+        new: Federated,
+    },
+    /// One of those that the login includes; then starts the session.
+    UseRole {
+        session: SessionId,
+        role: LoginRole,
+    },
+    AddAddress(String),
+    /// Its login goes.
+    EditAddress {
+        address: AddressId,
+        url: String,
+    },
+    /// Refused while sessions use it.
+    DeleteAddress(AddressId),
+    /// Deletes the browser profile.
+    LogOutOfAddress(AddressId),
+    /// After `Event::LoginNeeded`: opens the window, and starts what stopped for want of a login.
+    LogInToAddress(AddressId),
+    /// The person has logged in: closes the window and goes on.
+    ContinueLogIn,
+    ShowLogInWindow,
     ChangeSession(Session),
     /// Adds the profile if there is none with this name.
     UseProfile {
@@ -116,6 +149,18 @@ pub enum Event {
         integration: IntegrationId,
         stopped: Vec<SessionId>,
     },
+    /// The company wants the person, and these sessions are active. Once until the next login.
+    LoginNeeded {
+        address: AddressId,
+        /// Of the first keys.
+        ends_at: SystemTime,
+        sessions: Vec<SessionId>,
+    },
+    /// The login does not include the role of the session, but these.
+    ChooseRole {
+        session: SessionId,
+        roles: Vec<LoginRole>,
+    },
     /// After a sync: AWS has none for this person.
     NoRoles(IntegrationId),
     Failed {
@@ -131,6 +176,9 @@ pub enum About {
     Integration(IntegrationId, Step),
     /// It was not added.
     NewIntegration,
+    Address(AddressId),
+    /// A federated session was not added or edited.
+    SessionForm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,8 +206,19 @@ pub struct Waiting {
     pub code: Option<Code>,
 }
 
+/// The window with the page of a company.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginWindow {
+    pub address: AddressId,
+    /// The person is done, and Paguri gets the login.
+    pub getting: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
+    pub addresses: Vec<(Address, Link)>,
+    /// Never beside `login`.
+    pub window: Option<LoginWindow>,
     pub integrations: Vec<(Integration, Link)>,
     pub login: Option<Waiting>,
     pub sessions: Vec<(Session, State)>,
@@ -175,6 +234,19 @@ pub enum Error {
         "The keychain of this computer is missing or locked. Paguri keeps sign-ins nowhere else"
     )]
     KeychainUnavailable,
+    #[error("Install Chrome, Edge, Brave or Chromium")]
+    NoBrowser,
+    #[error(
+        "Start the session again and choose Continue when you see the page of AWS. If the page \
+         refused the browser, ask your administrator"
+    )]
+    LoginNotFinished,
+    #[error("Close the browser window of the last login, then start again")]
+    LoginWindowOpen,
+    #[error("Your login includes no role in AWS. Ask your administrator")]
+    NoRole,
+    #[error("Your login does not include the role of this session")]
+    OtherRoles(Vec<LoginRole>),
     #[error("The keys ended and there were no new ones")]
     KeysEnded,
     #[error("Another program changed the keys of the profile {0}")]
@@ -201,11 +273,16 @@ impl Error {
         use paguri_aws::Error as Aws;
         use paguri_core::Error as Core;
         match self {
-            Self::Aws(Aws::NotSignedIn | Aws::TimedOut) => Kind::NotSignedIn,
-            Self::Aws(Aws::AccessDenied) => Kind::AccessDenied,
+            Self::Aws(Aws::NotSignedIn | Aws::TimedOut) | Self::LoginNotFinished => {
+                Kind::NotSignedIn
+            }
+            Self::Aws(Aws::AccessDenied | Aws::LoginRefused)
+            | Self::NoRole
+            | Self::OtherRoles(_) => Kind::AccessDenied,
             Self::Aws(Aws::NoNetwork) => Kind::NoNetwork,
             Self::Aws(Aws::SlowedDown) => Kind::SlowedDown,
-            Self::Aws(Aws::WrongInput(_)) | Self::Core(Core::WrongInput(_)) => Kind::WrongInput,
+            Self::Aws(Aws::WrongInput(_) | Aws::LoginTooOld | Aws::RegionOff)
+            | Self::Core(Core::WrongInput(_) | Core::AddressInUse { .. }) => Kind::WrongInput,
             Self::KeychainUnavailable => Kind::KeychainUnavailable,
             Self::EntryChanged(_)
             | Self::Core(
@@ -216,6 +293,8 @@ impl Error {
             ) => Kind::AwsFileNotWritable,
             Self::Aws(Aws::Unexpected(_))
             | Self::KeysEnded
+            | Self::NoBrowser
+            | Self::LoginWindowOpen
             | Self::Core(Core::NewerWorkspace { .. }) => Kind::Unexpected,
         }
     }
@@ -225,6 +304,10 @@ impl Error {
         matches!(
             self.kind(),
             Kind::NoNetwork | Kind::SlowedDown | Kind::KeychainUnavailable
+        ) || matches!(
+            self,
+            // The browser is being updated, or the window will be closed.
+            Self::LoginNotFinished | Self::NoBrowser | Self::LoginWindowOpen
         )
     }
 }

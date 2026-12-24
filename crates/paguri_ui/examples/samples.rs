@@ -1,21 +1,24 @@
-//! For developers: the window with made-up sessions and a made-up AWS (004 to 006,
+//! For developers: the window with made-up sessions and a made-up AWS (004 to 006 and 012,
 //! quickstart.md). Everything it writes, also its AWS files, is in `target/paguri-samples`. Cargo never puts an example into the program.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use paguri_aws::Client;
+use jiff::Timestamp;
 use paguri_aws::stand_in::{Answer, Request};
+use paguri_aws::{Client, LoginResponse};
 use paguri_core::aws_files::Paths;
 use paguri_core::keys::Keys;
 use paguri_core::profile::ProfileName;
-use paguri_core::session::SessionKind;
+use paguri_core::session::{Federated, SessionKind};
 use paguri_core::workspace::{Store, Workspace};
+use paguri_service::browser::{Browser, Work};
 use paguri_service::keychain::Keychain;
+use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
 use paguri_service::{Config, KeysFuture, Service};
 use secrecy::SecretString;
@@ -33,6 +36,30 @@ aws_access_key_id = made-up-long-term-key
 aws_secret_access_key = made-up-long-term-secret
 ";
 const HOUR: Duration = Duration::from_secs(3600);
+
+/// What the page of the company sends: Developer and ReadOnly in 111122223333, Developer in
+/// 444455556666.
+const FORM: &str = "SAMLResponse=\
+    PFJlc3BvbnNlPjxBdHRyaWJ1dGUgTmFtZT0iaHR0cHM6Ly9hd3MuYW1hem9uLmNvbS9TQU1ML0F0dHJpYnV0ZXMvUm\
+    9sZSI%2BPEF0dHJpYnV0ZVZhbHVlPmFybjphd3M6aWFtOjoxMTExMjIyMjMzMzM6cm9sZS9EZXZlbG9wZXIsYXJuOm\
+    F3czppYW06OjExMTEyMjIyMzMzMzpzYW1sLXByb3ZpZGVyL0V4YW1wbGU8L0F0dHJpYnV0ZVZhbHVlPjxBdHRyaWJ1\
+    dGVWYWx1ZT5hcm46YXdzOmlhbTo6MTExMTIyMjIzMzMzOnJvbGUvUmVhZE9ubHksYXJuOmF3czppYW06OjExMTEyMj\
+    IyMzMzMzpzYW1sLXByb3ZpZGVyL0V4YW1wbGU8L0F0dHJpYnV0ZVZhbHVlPjxBdHRyaWJ1dGVWYWx1ZT5hcm46YXdz\
+    OmlhbTo6NDQ0NDU1NTU2NjY2OnJvbGUvRGV2ZWxvcGVyLGFybjphd3M6aWFtOjo0NDQ0NTU1NTY2NjY6c2FtbC1wcm\
+    92aWRlci9FeGFtcGxlPC9BdHRyaWJ1dGVWYWx1ZT48L0F0dHJpYnV0ZT48L1Jlc3BvbnNlPg%3D%3D";
+/// Alias, role, SAML 2.0 Url. The second login does not include its role.
+const FEDERATED: [(&str, &str, &str); 2] = [
+    (
+        "Example Platform",
+        "Developer",
+        "https://login.example.com/saml/aws",
+    ),
+    (
+        "Example Partner",
+        "Admin",
+        "https://sso.example.org/app/aws",
+    ),
+];
 
 /// Alias, role, profile, region, as in `../paguri-design/exports/Main.png`.
 const SAMPLES: [(&str, &str, &str, &str); 10] = [
@@ -95,14 +122,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         })
     });
     let role_keys = sso.source();
+    let saml = Saml::new(
+        Pretend::default(),
+        |region| Client::stand_in(region, saml_keys),
+        &folder,
+    );
     let service = Service::start(Config {
         paths: Paths::new(None, None, &folder),
         folder: folder.clone(),
-        source: Arc::new(move |workspace, session| match session.kind {
+        source: saml.source(Arc::new(move |workspace, session| match session.kind {
             SessionKind::SingleSignOn { .. } => role_keys(workspace, session),
             _ => made_up_keys(),
-        }),
+        })),
         sso,
+        saml,
         now: Arc::new(SystemTime::now),
     });
     paguri_ui::run(service, folder);
@@ -117,7 +150,7 @@ fn fill(workspace: &mut Workspace, count: usize) -> paguri_core::Result<()> {
     let region = "ap-southeast-1".to_owned();
     let company = workspace.add_integration("Example Corp".into(), start_url, region.clone())?;
     workspace.add_integration("Example Labs".into(), start_url, region)?;
-    for profile in ["shop-prod", "billing-audit", "ci", "data-lake"] {
+    for profile in ["shop-prod", "billing-audit", "ci", "data-lake", "example"] {
         workspace.add_profile(ProfileName::new(profile)?)?;
     }
     for n in 0..count {
@@ -137,6 +170,18 @@ fn fill(workspace: &mut Workspace, count: usize) -> paguri_core::Result<()> {
         };
         workspace.add_session(alias, kind, ProfileName::new(profile)?, region.into())?;
     }
+    for (alias, role, url) in FEDERATED {
+        workspace.add_federated(Federated {
+            alias: alias.into(),
+            profile: ProfileName::new("example")?,
+            region: "ap-southeast-1".into(),
+            url: url.into(),
+            role_arn: format!("arn:aws:iam::111122223333:role/{role}"),
+            provider_arn: "arn:aws:iam::111122223333:saml-provider/Example".into(),
+        })?;
+    }
+    let logged_in = workspace.addresses()[0].id();
+    workspace.note_login(logged_in, true)?;
     Ok(())
 }
 
@@ -152,6 +197,45 @@ fn made_up_keys() -> KeysFuture {
             ends_at,
         )?)
     })
+}
+
+/// A browser without a window. Whoever chooses Continue has logged in.
+#[derive(Default)]
+struct Pretend(Arc<Mutex<HashSet<PathBuf>>>);
+
+impl Browser for Pretend {
+    fn open(&self, _: &str, folder: &Path) -> Work<()> {
+        self.0.lock().unwrap().insert(folder.into());
+        Box::pin(std::future::pending())
+    }
+
+    fn show(&self, _: &str, _: &Path) {}
+
+    fn response(&self, url: &str, folder: &Path, _: Duration) -> Work<LoginResponse> {
+        let logged_in = url == FEDERATED[0].2 || self.0.lock().unwrap().contains(folder);
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if !logged_in {
+                return Err(paguri_service::Error::LoginNotFinished);
+            }
+            Ok(LoginResponse::from_form(FORM)?)
+        })
+    }
+
+    fn forget(&self, folder: &Path) -> Work<()> {
+        self.0.lock().unwrap().remove(folder);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+async fn saml_keys(_: Request) -> Answer {
+    let ends_at = Timestamp::try_from(SystemTime::now() + HOUR).unwrap();
+    Answer::Ok(format!(
+        "<AssumeRoleWithSAMLResponse><AssumeRoleWithSAMLResult><Credentials>\
+         <AccessKeyId>made-up-key</AccessKeyId><SecretAccessKey>made-up-secret</SecretAccessKey>\
+         <SessionToken>made-up-token</SessionToken><Expiration>{ends_at}</Expiration>\
+         </Credentials></AssumeRoleWithSAMLResult></AssumeRoleWithSAMLResponse>"
+    ))
 }
 
 /// A keychain that is gone when the program ends.

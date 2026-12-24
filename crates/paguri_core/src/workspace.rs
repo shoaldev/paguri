@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::address::{Address, AddressId, clean_url};
 use crate::file::{self, Lock};
 use crate::integration::{
     AccountRole, Integration, IntegrationId, Remembered, check_alias, clean_start_url,
 };
 use crate::profile::ProfileName;
-use crate::session::{Session, SessionId, SessionKind, check_region};
+use crate::session::{Federated, Session, SessionId, SessionKind, check_region};
 use crate::{Error, Result};
 
 const VERSION: u32 = 1;
@@ -40,6 +41,8 @@ pub struct Workspace {
     default_region: String,
     profiles: Vec<ProfileName>,
     integrations: Vec<Integration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    addresses: Vec<Address>,
     sessions: Vec<Session>,
     pub(crate) owned: Vec<OwnedEntry>,
 }
@@ -52,6 +55,7 @@ impl Default for Workspace {
             default_region: DEFAULT_REGION.into(),
             profiles: vec![ProfileName::default()],
             integrations: Vec::new(),
+            addresses: Vec::new(),
             sessions: Vec::new(),
             owned: Vec::new(),
         }
@@ -88,6 +92,105 @@ impl Workspace {
 
     pub fn session(&self, id: SessionId) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
+    }
+
+    pub fn addresses(&self) -> &[Address] {
+        &self.addresses
+    }
+
+    pub fn address(&self, id: AddressId) -> Option<&Address> {
+        self.addresses.iter().find(|a| a.id == id)
+    }
+
+    pub fn add_address(&mut self, url: &str) -> Result<AddressId> {
+        let url = self.new_url(url)?;
+        Ok(self.push_address(url))
+    }
+
+    /// Its sessions follow. The login goes: the page may be that of another company.
+    pub fn edit_address(&mut self, id: AddressId, url: &str) -> Result<()> {
+        if clean_url(url)? == self.address(id).ok_or(NO_ADDRESS)?.url {
+            return Ok(());
+        }
+        let url = self.new_url(url)?;
+        let address = self.address_mut(id)?;
+        address.url = url;
+        address.logged_in = false;
+        Ok(())
+    }
+
+    /// Not while sessions use it.
+    pub fn delete_address(&mut self, id: AddressId) -> Result<()> {
+        self.address_mut(id)?;
+        let sessions = self.sessions.iter().filter(|s| s.address() == Some(id));
+        let sessions: Vec<_> = sessions.map(|s| s.alias.clone()).collect();
+        if !sessions.is_empty() {
+            return Err(Error::AddressInUse { sessions });
+        }
+        self.addresses.retain(|a| a.id != id);
+        Ok(())
+    }
+
+    pub fn note_login(&mut self, id: AddressId, logged_in: bool) -> Result<()> {
+        self.address_mut(id)?.logged_in = logged_in;
+        Ok(())
+    }
+
+    fn address_mut(&mut self, id: AddressId) -> Result<&mut Address> {
+        let found = self.addresses.iter_mut().find(|a| a.id == id);
+        found.ok_or(NO_ADDRESS)
+    }
+
+    fn new_url(&self, url: &str) -> Result<String> {
+        let url = clean_url(url)?;
+        if self.addresses.iter().any(|a| a.url == url) {
+            return Err(Error::WrongInput("This address is there already"));
+        }
+        Ok(url)
+    }
+
+    fn push_address(&mut self, url: String) -> AddressId {
+        let id = AddressId(self.next_id);
+        self.next_id += 1;
+        self.addresses.push(Address {
+            id,
+            url,
+            logged_in: false,
+        });
+        id
+    }
+
+    /// Adds its address and its profile if they are new.
+    pub fn add_federated(&mut self, new: Federated) -> Result<SessionId> {
+        let (region, alias) = (new.region.clone(), new.alias.trim().into());
+        let (kind, profile) = self.federated(new)?;
+        self.add_session(alias, kind, profile, region)
+    }
+
+    /// Keeps the pin. The address it had stays.
+    pub fn edit_federated(&mut self, id: SessionId, new: Federated) -> Result<()> {
+        let mut session = self.session(id).ok_or(NO_SESSION)?.clone();
+        if session.address().is_none() {
+            return Err(NO_SESSION);
+        }
+        session.alias = new.alias.trim().into();
+        session.region.clone_from(&new.region);
+        (session.kind, session.profile) = self.federated(new)?;
+        self.change_session(session)
+    }
+
+    fn federated(&mut self, new: Federated) -> Result<(SessionKind, ProfileName)> {
+        let url = clean_url(&new.url)?;
+        let address = self.addresses.iter().find(|a| a.url == url).map(|a| a.id);
+        let kind = SessionKind::Federated {
+            address: address.unwrap_or_else(|| self.push_address(url)),
+            role_arn: new.role_arn.trim().into(),
+            provider_arn: new.provider_arn.trim().into(),
+        };
+        if !self.profiles.contains(&new.profile) {
+            self.profiles.push(new.profile.clone());
+        }
+        Ok((kind, new.profile))
     }
 
     pub fn add_integration(
@@ -308,6 +411,9 @@ impl Workspace {
             {
                 Err(NO_INTEGRATION)
             }
+            SessionKind::Federated { address, .. } if self.address(address).is_none() => {
+                Err(NO_ADDRESS)
+            }
             _ => Ok(()),
         }
     }
@@ -322,11 +428,20 @@ impl Workspace {
             let id = self.integrations[i].id;
             id.0 < self.next_id && self.integrations[..i].iter().all(|other| other.id != id)
         };
+        let address_once = |i: usize| {
+            let Address { id, url, .. } = &self.addresses[i];
+            id.0 < self.next_id
+                && clean_url(url).as_ref() == Ok(url)
+                && self.addresses[..i]
+                    .iter()
+                    .all(|a| a.id != *id && a.url != *url)
+        };
         let mut remembered = self.integrations.iter().flat_map(|i| &i.remembered);
         check_region(&self.default_region).is_ok()
             && remembered.all(|r| self.profiles.contains(&r.profile))
             && self.integrations.iter().all(|i| i.check().is_ok())
             && (0..self.integrations.len()).all(integration_once)
+            && (0..self.addresses.len()).all(address_once)
             && self.profiles.contains(&ProfileName::default())
             && self.sessions.iter().all(|s| self.check_session(s).is_ok())
             && (0..self.sessions.len()).all(once)
@@ -340,6 +455,7 @@ fn is_of(session: &Session, id: IntegrationId, role: &AccountRole) -> bool {
 }
 
 const NO_INTEGRATION: Error = Error::WrongInput("There is no such integration");
+const NO_ADDRESS: Error = Error::WrongInput("There is no such address");
 const NO_SESSION: Error = Error::WrongInput("There is no such session");
 const NO_PROFILE: Error = Error::WrongInput("There is no such profile");
 
@@ -588,6 +704,145 @@ mod tests {
         assert_eq!(again.workspace(), store.workspace());
         let integration = &again.workspace().integrations()[0];
         assert_eq!(integration.start_url, "https://example.awsapps.com/start");
+    }
+
+    const URL: &str = "https://login.example.com/saml/aws";
+
+    fn federated(alias: &str) -> Federated {
+        Federated {
+            alias: alias.into(),
+            profile: name("example"),
+            region: "ap-southeast-1".into(),
+            url: format!(" {URL} "),
+            role_arn: "arn:aws:iam::111122223333:role/Developer\n".into(),
+            provider_arn: " arn:aws:iam::111122223333:saml-provider/Example".into(),
+        }
+    }
+
+    #[test]
+    fn a_federated_session_brings_its_address_and_profile() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        let id = store
+            .change(|w| w.add_federated(federated("Shop")))
+            .unwrap();
+        store
+            .change(|w| w.add_federated(federated("Data")))
+            .unwrap();
+        let again = Store::open(folder.path()).unwrap();
+        let workspace = again.workspace();
+        assert_eq!(workspace, store.workspace());
+        assert_eq!(workspace.addresses().len(), 1);
+        assert_eq!(workspace.addresses()[0].url(), URL);
+        assert!(!workspace.addresses()[0].logged_in());
+        assert_eq!(workspace.profiles().len(), 2);
+        let session = workspace.session(id).unwrap();
+        assert_eq!(session.address(), Some(workspace.addresses()[0].id()));
+        assert!(session.integration().is_none());
+        let expected = "arn:aws:iam::111122223333:role/Developer";
+        assert!(
+            matches!(&session.kind, SessionKind::Federated { role_arn, .. } if role_arn == expected)
+        );
+    }
+
+    #[test]
+    fn a_wrong_federated_session_changes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        let id = store
+            .change(|w| w.add_federated(federated("Shop")))
+            .unwrap();
+        let before = store.workspace().clone();
+        for wrong in [
+            |f: &mut Federated| f.alias = " ".into(),
+            |f: &mut Federated| f.region = "eu west".into(),
+            |f: &mut Federated| f.url = "http://login.example.com".into(),
+            |f: &mut Federated| f.role_arn = "Developer".into(),
+            |f: &mut Federated| f.provider_arn = f.provider_arn.replace("1111", "2222"),
+        ] {
+            let mut new = federated("New");
+            new.profile = name("new");
+            new.url = "https://other.example.com".into();
+            wrong(&mut new);
+            assert!(store.change(|w| w.add_federated(new.clone())).is_err());
+            assert!(store.change(|w| w.edit_federated(id, new)).is_err());
+            assert_eq!(store.workspace(), &before);
+        }
+    }
+
+    #[test]
+    fn a_federated_session_is_edited() {
+        let mut workspace = Workspace::default();
+        let id = workspace.add_federated(federated("Shop")).unwrap();
+        let mut session = workspace.session(id).unwrap().clone();
+        session.pinned = true;
+        workspace.change_session(session).unwrap();
+        let mut new = federated("Shop Production");
+        new.url = "https://other.example.com".into();
+        new.profile = name("shop-prod");
+        workspace.edit_federated(id, new).unwrap();
+        let session = workspace.session(id).unwrap();
+        assert!(session.pinned);
+        assert_eq!(session.alias, "Shop Production");
+        assert_eq!(session.profile, name("shop-prod"));
+        assert_eq!(session.address(), Some(workspace.addresses()[1].id()));
+        assert!(workspace.is_sound());
+
+        let other = add(&mut workspace, "CI", "default");
+        assert!(workspace.edit_federated(other, federated("CI")).is_err());
+    }
+
+    #[test]
+    fn an_address_is_edited_and_deleted() {
+        let mut workspace = Workspace::default();
+        let session = workspace.add_federated(federated("Shop")).unwrap();
+        let used = workspace.addresses()[0].id();
+        let other = workspace.add_address("https://sso.example.org/").unwrap();
+        assert!(workspace.add_address(URL).is_err());
+        assert!(workspace.add_address("sso.example.org").is_err());
+        assert!(workspace.edit_address(other, URL).is_err());
+
+        workspace.note_login(used, true).unwrap();
+        workspace.edit_address(used, URL).unwrap();
+        assert!(workspace.address(used).unwrap().logged_in(), "the same");
+        workspace
+            .edit_address(used, "https://new.example.com")
+            .unwrap();
+        assert!(!workspace.address(used).unwrap().logged_in());
+        assert_eq!(workspace.session(session).unwrap().address(), Some(used));
+
+        let error = workspace.delete_address(used).unwrap_err();
+        assert_eq!(error.to_string(), "Sessions use this address: Shop");
+        workspace.delete_address(other).unwrap();
+        workspace.delete_session(session).unwrap();
+        workspace.delete_address(used).unwrap();
+        assert!(workspace.delete_address(used).is_err());
+        assert!(workspace.note_login(used, true).is_err());
+        assert!(workspace.addresses().is_empty());
+        assert!(workspace.is_sound());
+    }
+
+    #[test]
+    fn a_file_without_addresses_is_understood() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE);
+        let content = serde_json::to_string(&Workspace::default()).unwrap();
+        assert!(!content.contains("addresses"));
+        fs::write(&path, &content).unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        assert!(store.workspace().addresses().is_empty());
+
+        // One that is there twice is not.
+        store
+            .change(|w| w.add_federated(federated("Shop")))
+            .unwrap();
+        let saved = store.workspace().clone();
+        let mut twice = saved.clone();
+        twice.addresses.push(twice.addresses[0].clone());
+        assert!(!twice.is_sound());
+        let mut without = saved;
+        without.addresses.clear();
+        assert!(!without.is_sound());
     }
 
     #[test]

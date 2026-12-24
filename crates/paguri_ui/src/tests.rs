@@ -1,4 +1,4 @@
-//! The user stories of 004 and 005 in a window without a display, with a real service, an AWS that the
+//! The user stories of 004 to 006 and 012 in a window without a display, with a real service, an AWS that the
 //! test answers for, and everything on disk in a temporary folder.
 
 // The stand-in for AWS is that of the service's own tests.
@@ -21,12 +21,12 @@ use paguri_core::integration::IntegrationId;
 use paguri_core::keys::Keys;
 use paguri_core::layout::Layout;
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{Session, SessionKind, State};
+use paguri_core::session::{Federated, Session, SessionKind, State};
 use paguri_core::workspace::Store;
 use paguri_service::{Command, Commands, Config, Error, prepare};
 use tokio::sync::{mpsc, oneshot};
 
-use common::{Aws, HOUR, Person};
+use common::{Aws, Company, HOUR, PAGE as COMPANY_PAGE, Person, role};
 
 use crate::integration_form::Form;
 use crate::theme;
@@ -53,6 +53,7 @@ struct Harness<'a> {
     runtime: tokio::runtime::Runtime,
     folder: tempfile::TempDir,
     aws: Aws,
+    company: Company,
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -117,20 +118,24 @@ impl<'a> Harness<'a> {
         fs::create_dir(folder.path().join(".aws")).unwrap();
         fs::write(folder.path().join(".aws/credentials"), credentials).unwrap();
         let (asked, requests) = mpsc::unbounded_channel();
+        let data = folder.path().join("paguri");
+        let company = Company::new(&aws);
+        let saml = company.saml(&data);
+        let others: paguri_service::Source = Arc::new(move |_, session| {
+            let (reply, answer) = oneshot::channel();
+            asked.send((session, reply)).unwrap();
+            Box::pin(async move { answer.await.unwrap_or(Err(refused())) })
+        });
         let config = Config {
-            folder: folder.path().join("paguri"),
+            folder: data.clone(),
             paths: Paths::new(None, None, folder.path()),
-            source: Arc::new(move |_, session| {
-                let (reply, answer) = oneshot::channel();
-                asked.send((session, reply)).unwrap();
-                Box::pin(async move { answer.await.unwrap_or(Err(refused())) })
-            }),
+            source: saml.source(others),
             sso: aws.sso(),
+            saml,
             now: Arc::new(move || clock.now()),
         };
         let (commands, runner) = prepare(config).unwrap();
         runtime.spawn(runner.run());
-        let data = folder.path().join("paguri");
         let (window, view) = open(cx, Ok(commands), data);
         let mut harness = Self {
             cx,
@@ -140,6 +145,7 @@ impl<'a> Harness<'a> {
             runtime,
             folder,
             aws,
+            company,
         };
         harness.settle();
         harness
@@ -593,9 +599,9 @@ fn tab_goes_through_what_works(cx: &mut TestAppContext) {
         stops.push(now);
         app.press("tab");
     }
-    // Sidebar button, search, sync, options, two sections, +, one integration, Add Integration, five
+    // Sidebar button, Add Session, search, sync, options, two sections, +, one integration, Add Integration, five
     // column names, table, start, region, profile, pin, delete.
-    assert_eq!(stops.len(), 20);
+    assert_eq!(stops.len(), 21);
 }
 
 #[gpui_kit::test]
@@ -627,7 +633,7 @@ fn an_error_stays_until_it_is_closed(cx: &mut TestAppContext) {
     app.later(Duration::from_secs(60));
     assert_eq!(app.messages(), 1);
     // The last stop of the window, so the one before its first.
-    app.press("secondary-f shift-tab shift-tab enter");
+    app.press("secondary-f shift-tab shift-tab shift-tab enter");
     app.later(Duration::from_secs(1));
     assert_eq!(app.messages(), 0);
 }
@@ -1044,7 +1050,7 @@ fn a_session_gets_a_new_profile(cx: &mut TestAppContext) {
     let wrong = |app: &mut Harness| {
         app.view.read_with(app.cx, |v, cx| {
             let (_, change) = v.change.as_ref().expect("the dialog");
-            change.read(cx).wrong.clone()
+            change.read(cx).wrong(cx)
         })
     };
     app.press("enter");
@@ -1198,7 +1204,7 @@ fn a_default_region_applies_at_once(cx: &mut TestAppContext) {
 fn profiles_by_keyboard(cx: &mut TestAppContext) {
     let mut app = Harness::new(cx);
     app.click("Options");
-    app.press("tab enter");
+    app.press("tab tab enter");
     // The field, Add, two buttons for billing, Rename ci.
     app.press("tab tab tab tab tab space");
     app.press("secondary-a");
@@ -1235,8 +1241,8 @@ fn a_line_with_the_focus_is_scrolled_into_view(cx: &mut TestAppContext) {
             .read_with(app.cx, |v, _| v.send(Command::AddProfile(name)));
     }
     open_profiles(&mut app);
-    // Back over General, × and Done.
-    app.press("shift-tab shift-tab shift-tab shift-tab");
+    // Back over IdP Url, General, × and Done.
+    app.press("shift-tab shift-tab shift-tab shift-tab shift-tab");
     app.act(|w, _| {
         let last = w.find_by_label("Delete z39").bounds();
         let done = w.find_by_label("Done").bounds();
@@ -1311,4 +1317,419 @@ fn deleting_a_profile_asks_first(cx: &mut TestAppContext) {
     app.type_text("team");
     app.press("enter");
     assert_eq!(app.profiles().len(), 4, "the focus is in the field");
+}
+
+// 012, story 1: a federated session.
+
+const ROLE: &str = "arn:aws:iam::111122223333:role/Developer";
+const PROVIDER: &str = "arn:aws:iam::111122223333:saml-provider/Example";
+
+fn federated(alias: &str, role: &str) -> Federated {
+    Federated {
+        alias: alias.into(),
+        profile: ProfileName::new(role.to_lowercase()).unwrap(),
+        region: "eu-west-1".into(),
+        url: COMPANY_PAGE.into(),
+        role_arn: common::role(role).role_arn,
+        provider_arn: PROVIDER.into(),
+    }
+}
+
+impl Harness<'_> {
+    fn send(&mut self, command: Command) {
+        self.view.read_with(self.cx, |v, _| v.send(command));
+        self.settle();
+    }
+
+    fn add_federated(&mut self, alias: &str, role: &str) {
+        self.send(Command::AddFederated(federated(alias, role)));
+    }
+
+    /// Of the only session with this role.
+    fn with_role(&mut self, role: &str) -> Session {
+        self.view.read_with(self.cx, |v, _| {
+            let sessions = &v.snapshot.as_ref().unwrap().sessions;
+            let is = |s: &Session| paguri_core::list::Column::Role.text(s) == role;
+            sessions.iter().find(|(s, _)| is(s)).unwrap().0.clone()
+        })
+    }
+
+    fn start(&mut self, role: &str) {
+        let session = self.with_role(role).id();
+        self.send(Command::Start {
+            session,
+            agreement: None,
+        });
+        self.wait(Duration::from_secs(20));
+    }
+
+    /// The person logs in, and says so.
+    fn log_in(&mut self) {
+        self.company.page().logged_in = true;
+        self.click("Continue");
+        self.wait(Duration::from_secs(5));
+        self.closed();
+    }
+
+    fn there(&mut self, id: &'static str) -> bool {
+        self.act(|w, _| w.try_find(id).is_some())
+    }
+
+    /// Below profile, alias, role, address and provider.
+    fn wrong(&mut self) -> [Option<String>; 5] {
+        self.view.read_with(self.cx, |v, cx| {
+            let (_, form) = v.session_form.as_ref().expect("the form");
+            let wrong = form.read(cx).wrong(cx);
+            wrong.map(|w| w.map(|w| w.to_string()))
+        })
+    }
+
+    fn addresses(&mut self) -> Vec<(String, bool)> {
+        self.view.read_with(self.cx, |v, _| {
+            let addresses = &v.snapshot.as_ref().unwrap().addresses;
+            let shown = addresses.iter();
+            shown
+                .map(|(a, _)| (a.url().to_owned(), a.logged_in()))
+                .collect()
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn adds_a_federated_session_by_keyboard(cx: &mut TestAppContext) {
+    let mut app = Harness::with(cx, &[], "");
+    app.act(|w, cx| w.click("first-session", cx));
+    assert!(app.has("Amazon AWS session"));
+    // A new profile: the last line of the list.
+    app.press("enter");
+    app.type_text("nothing like it");
+    app.press("down enter");
+    app.type_text("example");
+    app.press("tab");
+    app.type_text(" Example Platform ");
+    // Over the region.
+    app.press("tab tab");
+    app.type_text(ROLE);
+    app.press("tab");
+    app.type_text(COMPANY_PAGE);
+    app.press("tab");
+    app.type_text(PROVIDER);
+    app.press("enter");
+    assert!(!app.dialog());
+    let session = app.with_role("Developer");
+    assert_eq!(session.alias, "Example Platform");
+    assert_eq!(session.profile.as_str(), "example");
+    assert_eq!(app.addresses(), [(COMPANY_PAGE.into(), false)]);
+    assert_eq!(app.state("Developer"), State::Inactive, "it is not started");
+    assert_eq!(app.messages(), 0);
+}
+
+#[gpui_kit::test]
+fn a_second_session_uses_what_is_there(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_federated("One", "Developer");
+    app.click("Add Session");
+    app.press("enter");
+    app.type_text("bill");
+    app.press("enter");
+    app.press("tab");
+    app.type_text("Two");
+    app.press("tab tab");
+    app.type_text(&role("Second").role_arn);
+    app.press("tab enter");
+    app.type_text("login.example");
+    app.press("enter tab");
+    app.type_text(PROVIDER);
+    app.click("Create Session");
+    assert!(!app.dialog());
+    let (one, two) = (app.with_role("Developer"), app.with_role("Second"));
+    assert_eq!(one.address(), two.address());
+    assert_eq!(two.profile.as_str(), "billing");
+    assert_eq!(app.addresses().len(), 1);
+}
+
+#[gpui_kit::test]
+fn edits_a_federated_session(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.act(|w, cx| w.click(("row", 0usize), cx));
+    assert!(!app.has("Edit Session"), "it came with a sync");
+    app.add_federated("Platform", "Developer");
+    let row = app.rows().iter().position(|r| r == "Platform Developer");
+    app.act(|w, cx| w.click(("row", row.unwrap()), cx));
+    app.act(|w, cx| w.within("action-bar").click("edit", cx));
+    assert!(app.has("Edit session"));
+    assert!(!app.has("Access method"));
+    app.press("enter");
+    assert!(app.dialog(), "it opened the list");
+    app.press("escape tab secondary-a");
+    app.type_text("Renamed");
+    app.press("enter");
+    assert!(!app.dialog());
+    let session = app.with_role("Developer");
+    assert_eq!(session.alias, "Renamed");
+    assert_eq!(session.region, "eu-west-1");
+
+    // Start, Change, Pin, Edit.
+    app.press("shift-f10 down down down down enter");
+    assert!(app.has("Edit session"));
+    app.press("tab enter");
+    assert!(!app.dialog(), "nothing was changed");
+    for leave in ["escape", "tab tab tab tab tab tab tab enter"] {
+        app.act(|w, cx| w.within("action-bar").click("edit", cx));
+        app.press(leave);
+        assert!(!app.dialog(), "{leave}");
+    }
+    assert_eq!(app.messages(), 0);
+}
+
+#[gpui_kit::test]
+fn the_session_form_says_what_is_wrong(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Add Session");
+    app.click("Create Session");
+    let said = |text: &str| Some(text.to_owned());
+    let expected = [
+        None,
+        said("A session needs an alias."),
+        said("Role ARN is not valid."),
+        said("The address must begin with https://."),
+        said("Identity Provider is not valid."),
+    ];
+    assert_eq!(app.wrong(), expected);
+    // The first of them has the focus.
+    app.type_text("Platform");
+    assert_eq!(app.wrong()[1], None, "goes when the field changes");
+    app.press("tab tab");
+    app.type_text(ROLE);
+    app.press("tab");
+    app.type_text(COMPANY_PAGE);
+    app.press("tab");
+    app.type_text("arn:aws:iam::444455556666:saml-provider/Exampl");
+    let both = "The role is in account 111122223333. Both must be in the same account.";
+    let expected = [None, None, None, None, said(both)];
+    assert_eq!(app.wrong(), expected, "without a press");
+    app.press("enter");
+    assert_eq!(app.wrong(), expected);
+    assert_eq!(app.addresses(), []);
+    app.press("secondary-a");
+    app.type_text(PROVIDER);
+    assert_eq!(app.wrong(), [const { None }; 5]);
+
+    // The service cannot save it.
+    let workspace = app.folder.path().join("paguri");
+    fs::rename(&workspace, app.folder.path().join("away")).unwrap();
+    fs::write(&workspace, "").unwrap();
+    app.press("enter");
+    let problem = app.view.read_with(app.cx, |v, cx| {
+        let (_, form) = v.session_form.as_ref().expect("it stays");
+        form.read(cx).problem()
+    });
+    assert!(problem.is_some());
+    assert_eq!(app.messages(), 0);
+}
+
+#[gpui_kit::test]
+fn a_login_waits_for_continue(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_federated("Platform", "Developer");
+    app.start("Developer");
+    assert!(app.there("log-in"));
+    assert_eq!(app.company.page().open, 1);
+    app.click("Show the window");
+    assert_eq!(app.company.page().shown, 1);
+
+    app.press("escape");
+    assert!(!app.dialog());
+    assert_eq!(app.company.page().open, 0);
+    assert_eq!(app.state("Developer"), State::Inactive);
+    assert_eq!(app.messages(), 0, "the person knows");
+
+    app.start("Developer");
+    app.company.page().logged_in = true;
+    // Continue has the focus.
+    app.press("enter");
+    assert!(app.there("log-in") && !app.there("show-window"));
+    app.press("enter");
+    app.wait(Duration::from_secs(5));
+    assert!(!app.dialog());
+    assert_eq!(app.state("Developer"), State::Active);
+    assert!(app.credentials().starts_with("[developer]\n"));
+
+    let id = app.with_role("Developer").id();
+    app.send(Command::Stop(id));
+    app.start("Developer");
+    assert_eq!(app.state("Developer"), State::Active);
+    assert_eq!(app.company.page().windows, 2, "no window");
+    assert_eq!(app.messages(), 0);
+}
+
+#[gpui_kit::test]
+fn a_login_that_did_not_finish_says_so(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_federated("Platform", "Developer");
+    app.start("Developer");
+    app.click("Continue");
+    app.wait(Duration::from_secs(60));
+    assert!(!app.dialog());
+    assert_eq!(app.state("Developer"), State::Inactive);
+    assert_eq!(app.messages(), 1);
+    assert!(app.has("Close message"));
+}
+
+// 012, story 2: keep working.
+
+#[gpui_kit::test]
+fn says_that_the_company_wants_a_login(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_federated("Platform", "Developer");
+    app.start("Developer");
+    app.log_in();
+    assert_eq!(app.state("Developer"), State::Active);
+    app.company.page().logged_in = false;
+    app.wait(Duration::from_secs(55 * 60));
+    assert_eq!(app.messages(), 1);
+    assert!(!app.dialog(), "no window by itself");
+    let address = app.with_role("Developer").address().unwrap().number();
+    let tag = format!("login-{address}");
+    let notes = app.cx.shown_system_notifications();
+    let note = notes.iter().find(|n| *n.tag == *tag).expect("it");
+    assert_eq!(note.title, "Your company wants you to log in again");
+    assert!(
+        note.body.starts_with("Platform works until "),
+        "{}",
+        note.body
+    );
+
+    app.respond(&tag, Some("log-in"));
+    app.wait(Duration::from_secs(20));
+    assert!(app.there("log-in"));
+    app.log_in();
+    assert_eq!(app.messages(), 0, "it goes with the login");
+    assert_eq!(app.state("Developer"), State::Active);
+}
+
+// 012, story 3: another role.
+
+#[gpui_kit::test]
+fn offers_the_roles_of_the_login(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    let roles = (0..20).map(|n| role(&format!("Role{n}"))).collect();
+    app.company.page().roles = Some(roles);
+    app.add_federated("Platform", "Operator");
+    app.start("Operator");
+    app.log_in();
+    assert!(app.has("Choose another role"));
+    assert_eq!(app.state("Operator"), State::Inactive);
+    app.click("Cancel");
+    assert!(!app.dialog());
+    assert_eq!(app.messages(), 0);
+
+    app.start("Operator");
+    app.press("up down down");
+    app.press("end");
+    app.act(|w, _| {
+        let last = w.find_by_label("Role19, 111122223333").bounds();
+        let below = w.find_by_label("Use this role").bounds();
+        assert!(last.bottom() < below.top(), "{last:?} {below:?}");
+    });
+    app.press("up enter");
+    app.wait(Duration::from_secs(5));
+    assert!(!app.dialog());
+    assert_eq!(app.state("Role18"), State::Active, "saved and started");
+
+    // With the mouse.
+    let id = app.with_role("Role18").id();
+    app.send(Command::Stop(id));
+    app.company.page().roles = Some(vec![role("One"), role("Two")]);
+    app.start("Role18");
+    app.click("Two, 111122223333");
+    app.click("Use this role");
+    app.wait(Duration::from_secs(5));
+    assert_eq!(app.state("Two"), State::Active);
+}
+
+// 012, story 5: the addresses.
+
+const OTHER: &str = "https://sso.example.org/app/aws";
+
+fn open_addresses(app: &mut Harness) {
+    app.click("Options");
+    app.click("IdP Url");
+}
+
+#[gpui_kit::test]
+fn adds_edits_and_deletes_addresses(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_federated("Platform", "Developer");
+    open_addresses(&mut app);
+    app.click("Add a new identity provider url");
+    for wrong in ["http://example.com", COMPANY_PAGE] {
+        app.type_text(wrong);
+        app.press("enter");
+        assert_eq!(app.addresses().len(), 1, "{wrong}");
+        app.press("secondary-a");
+    }
+    app.type_text("https://sso.example.org/app");
+    app.press("enter");
+    assert_eq!(app.addresses().len(), 2);
+    app.click("Edit https://sso.example.org/app");
+    app.press("escape");
+    assert!(app.has("Add"), "only the editing ends");
+    app.click("Edit https://sso.example.org/app");
+    app.type_text("/aws");
+    app.click("Save");
+    let expected = [(COMPANY_PAGE.into(), false), (OTHER.into(), false)];
+    assert_eq!(app.addresses(), expected);
+
+    app.click(&format!("Delete {COMPANY_PAGE}"));
+    assert!(app.has("This address is needed"));
+    app.press("enter");
+    app.closed();
+    assert_eq!(app.addresses(), expected);
+
+    // From the field: Add, Edit and Delete of the first, Edit and Delete of the second.
+    app.press("tab tab tab tab tab enter");
+    assert!(app.has("Delete this address?"));
+    app.press("enter");
+    app.closed();
+    assert_eq!(app.addresses(), expected, "Cancel has the focus");
+    app.press("tab tab tab tab tab enter tab enter");
+    app.closed();
+    assert_eq!(app.addresses(), expected[..1]);
+    app.press("escape");
+    assert!(!app.dialog());
+}
+
+#[gpui_kit::test]
+fn logs_out_of_an_address(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_federated("Platform", "Developer");
+    app.start("Developer");
+    app.log_in();
+    open_addresses(&mut app);
+    let log_out = format!("Log out of {COMPANY_PAGE}");
+    app.click(&log_out);
+    assert!(app.has("Log out of this address?"));
+    app.click("Cancel");
+    app.closed();
+    assert_eq!(app.state("Developer"), State::Active);
+
+    app.click(&log_out);
+    app.click("Log out");
+    app.closed();
+    assert_eq!(app.state("Developer"), State::Inactive);
+    assert_eq!(app.addresses(), [(COMPANY_PAGE.into(), false)]);
+    assert_eq!(app.company.page().forgotten, 1);
+    assert!(!app.has(&log_out));
+
+    // Nothing runs: no question.
+    app.press("escape");
+    app.start("Developer");
+    app.log_in();
+    let id = app.with_role("Developer").id();
+    app.send(Command::Stop(id));
+    open_addresses(&mut app);
+    app.click(&log_out);
+    assert!(!app.has("Log out of this address?"));
+    assert_eq!(app.company.page().forgotten, 2);
 }

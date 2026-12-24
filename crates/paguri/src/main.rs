@@ -8,7 +8,9 @@ use std::time::SystemTime;
 
 use paguri_aws::Client;
 use paguri_core::aws_files::Paths;
+use paguri_service::browser::SystemBrowser;
 use paguri_service::keychain::SystemKeychain;
+use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
 use paguri_service::{Config, Service};
 
@@ -25,6 +27,7 @@ fn main() {
         "dev.coris.paguri"
     };
     let sso = Sso::new(SystemKeychain::new(keychain), Client::new);
+    let saml = Saml::new(SystemBrowser::default(), Client::new, &folder);
     let service = Service::start(Config {
         folder: folder.clone(),
         paths: Paths::new(
@@ -32,8 +35,9 @@ fn main() {
             env::var_os("AWS_CONFIG_FILE").as_deref(),
             &home,
         ),
-        source: sso.source(),
+        source: saml.source(sso.source()),
         sso,
+        saml,
         now: Arc::new(SystemTime::now),
     });
     paguri_ui::run(service, folder);

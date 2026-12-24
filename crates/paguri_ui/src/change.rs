@@ -4,73 +4,25 @@
 use std::path::{MAIN_SEPARATOR, Path};
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::searchable_list::SearchableListItem;
-use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{IndexPath, WindowExt as _};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    StyledText, Subscription, TextRun, WeakEntity, Window, div, font, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, StyledText,
+    TextRun, WeakEntity, Window, div, font, px,
 };
 use paguri_core::aws_files::{ForeignFile, Question};
 use paguri_core::profile::ProfileName;
 use paguri_core::session::SessionId;
 use paguri_service::Command;
 
-use crate::assets::{Icon, icon};
-use crate::fields::{Regions, field, name_input, region_list, regions};
+use crate::fields::{Pick, Regions, field, region_list, regions};
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{button, on_click, quiet_button};
 use crate::window::{Agree, MainWindow};
 
-const NEW: &str = "Add a new named profile";
-
-/// A line in the list of profiles. None: a new one.
-#[derive(Clone)]
-struct Choice(Option<ProfileName>);
-
-impl SearchableListItem for Choice {
-    type Value = Option<ProfileName>;
-
-    fn title(&self) -> SharedString {
-        let name = self.0.as_ref().map(|name| name.as_str().to_owned());
-        name.map_or(NEW.into(), SharedString::from)
-    }
-
-    fn value(&self) -> &Self::Value {
-        &self.0
-    }
-
-    /// A new one can always be added.
-    fn matches(&self, query: &str) -> bool {
-        self.0.is_none() || self.title().to_lowercase().contains(&query.to_lowercase())
-    }
-
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let (shown, family) = match self.0 {
-            Some(_) => (Icon::Account, theme::MONO),
-            None => (Icon::Add, theme::SANS),
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .min_w_0()
-            .child(icon(shown, 16., theme::BRIGHT))
-            .child(div().truncate().font_family(family).child(self.title()))
-    }
-}
-
-type Profiles = SelectState<SearchableVec<Choice>>;
-
 enum What {
-    Profile {
-        list: Entity<Profiles>,
-        /// In place of the list when a new one is wanted.
-        new: Option<Entity<InputState>>,
-    },
+    Profile(Entity<Pick>),
     Region(Entity<Regions>),
 }
 
@@ -78,10 +30,8 @@ pub struct Change {
     view: WeakEntity<MainWindow>,
     session: SessionId,
     what: What,
-    pub(crate) wrong: Option<SharedString>,
     cancel: FocusHandle,
     submit: FocusHandle,
-    _changes: Option<Subscription>,
 }
 
 impl Change {
@@ -89,45 +39,23 @@ impl Change {
         view: WeakEntity<MainWindow>,
         session: SessionId,
         what: What,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let changes = match &what {
-            What::Profile { list, .. } => Some(cx.subscribe_in(list, window, Self::on_choice)),
-            What::Region(_) => None,
-        };
         Self {
             view,
             session,
             what,
-            wrong: None,
             cancel: cx.focus_handle().tab_stop(true),
             submit: cx.focus_handle().tab_stop(true),
-            _changes: changes,
         }
     }
 
-    fn on_choice(
-        &mut self,
-        _: &Entity<Profiles>,
-        event: &SelectEvent<SearchableVec<Choice>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (SelectEvent::Confirm(Some(None)), What::Profile { new, .. }) = (event, &mut self.what)
-        else {
-            return;
-        };
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder(NEW));
-        name.update(cx, |name, cx| name.focus(window, cx));
-        self._changes = Some(cx.subscribe(&name, |this, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.wrong = None;
-                cx.notify();
-            }
-        }));
-        *new = Some(name);
-        cx.notify();
+    #[cfg(test)]
+    pub(crate) fn wrong(&self, cx: &App) -> Option<gpui_kit::SharedString> {
+        match &self.what {
+            What::Profile(pick) => pick.read(cx).wrong.clone(),
+            What::Region(_) => None,
+        }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -138,28 +66,19 @@ impl Change {
             return;
         };
         let command = match &self.what {
-            What::Profile { list, new } => {
-                let profile = match new {
-                    Some(name) => ProfileName::new(name.read(cx).value().trim()),
-                    None => {
-                        let chosen = list.read(cx).selected_value().cloned().flatten();
-                        Ok(chosen.unwrap_or_else(|| session.profile.clone()))
-                    }
-                };
-                match profile {
-                    Ok(profile) => (profile != session.profile).then_some(Command::UseProfile {
-                        session: self.session,
-                        profile,
-                    }),
-                    Err(error) => {
-                        if let Some(name) = new {
-                            name.update(cx, |name, cx| name.focus(window, cx));
-                        }
-                        self.wrong = Some(format!("{error}.").into());
-                        return cx.notify();
-                    }
+            What::Profile(pick) => match ProfileName::new(pick.read(cx).value(cx)) {
+                Ok(profile) => (profile != session.profile).then_some(Command::UseProfile {
+                    session: self.session,
+                    profile,
+                }),
+                Err(error) => {
+                    window.focus(&pick.read(cx).focus_handle(cx), cx);
+                    return pick.update(cx, |pick, cx| {
+                        pick.wrong = Some(format!("{error}.").into());
+                        cx.notify();
+                    });
                 }
-            }
+            },
             What::Region(list) => {
                 let region = list.read(cx).selected_value().map(ToString::to_string);
                 let region = region.filter(|region| *region != session.region);
@@ -181,29 +100,17 @@ impl Change {
 
 impl Render for Change {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (label, shown, hint) = match &self.what {
-            What::Profile { new, list } => {
-                let label = "Named Profile";
-                let shown = match new {
-                    Some(name) => {
-                        name_input(name, label, self.wrong.is_some(), cx).into_any_element()
-                    }
-                    None => {
-                        let list = Select::new(list)
-                            .accessibility_label(label)
-                            .h(px(30.))
-                            .bg(color(theme::SUNKEN))
-                            .font_family(theme::MONO);
-                        div().h(px(30.)).child(list).into_any_element()
-                    }
-                };
-                let hint = "An active session restarts with the new profile.";
-                (label, shown, hint)
-            }
+        let (shown, hint) = match &self.what {
+            What::Profile(pick) => (
+                pick.clone().into_any_element(),
+                "An active session restarts with the new profile.",
+            ),
             What::Region(list) => {
-                let shown = region_list(list, "Region", false).into_any_element();
-                let hint = "An active session restarts in the new region.";
-                ("Region", shown, hint)
+                let list = region_list(list, "Region", false);
+                (
+                    field("Region", list, None, None).into_any_element(),
+                    "An active session restarts in the new region.",
+                )
             }
         };
         let change = cx.entity();
@@ -217,7 +124,7 @@ impl Render for Change {
             .mt(px(12.))
             .flex()
             .flex_col()
-            .child(field(label, shown, self.wrong.as_ref(), None))
+            .child(shown)
             .child(
                 div()
                     .text_px(12.)
@@ -256,14 +163,10 @@ impl MainWindow {
         let Some((session, _)) = self.session(id) else {
             return;
         };
-        let profiles = self.profiles();
-        let row = profiles.iter().position(|p| *p == session.profile);
-        let row = row.map(|row| IndexPath::default().row(row));
-        let choices = profiles.into_iter().map(Some).chain([None]).map(Choice);
-        let choices = SearchableVec::new(choices.collect::<Vec<_>>());
-        let list = cx.new(|cx| SelectState::new(choices, row, window, cx).searchable(true));
-        let first = list.focus_handle(cx);
-        let what = What::Profile { list, new: None };
+        let chosen = session.profile.clone();
+        let pick = Pick::profile("Named Profile", self.profiles(), &chosen, window, cx);
+        let first = pick.read(cx).focus_handle(cx);
+        let what = What::Profile(pick);
         self.open_change(id, "Change Named Profile", what, &first, window, cx);
     }
 
@@ -294,7 +197,7 @@ impl MainWindow {
         self.close_menu(window, cx);
         self.close_change(window, cx);
         let view = cx.weak_entity();
-        let change = cx.new(|cx| Change::new(view.clone(), id, what, window, cx));
+        let change = cx.new(|cx| Change::new(view.clone(), id, what, cx));
         let shown = change.clone();
         let id = window.open_dialog(cx, move |dialog, _, _| {
             let (view, change) = (view.clone(), shown.clone());
@@ -341,6 +244,17 @@ impl MainWindow {
         }
     }
 
+    pub(crate) fn close_question(
+        &mut self,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(old) = self.questions.remove(&session) {
+            window.close_dialog_by_id(old, cx);
+        }
+    }
+
     pub(crate) fn ask_to_replace(
         &mut self,
         session: SessionId,
@@ -349,9 +263,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(old) = self.questions.remove(&session) {
-            window.close_dialog_by_id(old, cx);
-        }
+        self.close_question(session, window, cx);
         let home = std::env::home_dir();
         let files = question.files.iter();
         let texts: Vec<_> = files.map(|f| texts(f, home.as_deref())).collect();
@@ -482,12 +394,5 @@ mod tests {
             assert_eq!(short(Path::new(path), home), path);
             assert_eq!(short(Path::new(path), None), path);
         }
-    }
-
-    #[test]
-    fn a_new_profile_can_always_be_added() {
-        let shop = Choice(ProfileName::new("Shop-prod").ok());
-        assert!(shop.matches("SHOP") && !shop.matches("billing"));
-        assert!(Choice(None).matches("billing"));
     }
 }

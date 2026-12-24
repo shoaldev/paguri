@@ -33,13 +33,20 @@ tempfile = "3"
 # AWS, only inside `paguri_aws`.
 aws-sdk-sso = "1.126"
 aws-sdk-ssooidc = "1.128"
+aws-sdk-sts = "1.135"
+# What the page of a company sends to AWS after a login.
+base64 = "0.22"
+form_urlencoded = "1"
+roxmltree = "0.21"
 # The parts of the SDK that its stand-in for AWS in tests needs.
 aws-smithy-runtime-api = { version = "1", features = ["client"] }
 aws-smithy-types = "1"
 # The keychain of the system, only inside `paguri_service::keychain`.
 keyring = "4.2"
 # Only in `paguri_aws` and `paguri_service`.
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+# Pipes that a browser can be given on Windows, only inside `paguri_service::browser`.
+interprocess = "2.4"
 
 # Development
 # Opens the browser, only in the example of `paguri_service`.

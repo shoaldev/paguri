@@ -8,7 +8,7 @@ use paguri_core::keys::Keys;
 use secrecy::{ExposeSecret, SecretString};
 use tokio::task::JoinSet;
 
-use crate::{Client, Error, Result};
+use crate::{Client, Error, NO_LONGER, Result};
 
 const AT_A_TIME: usize = 5;
 const PAGE: i32 = 100;
@@ -75,9 +75,7 @@ impl Client {
         let ends_at = Duration::from_millis(keys.expiration().try_into().unwrap_or(0));
         let ends_at = SystemTime::UNIX_EPOCH + ends_at;
         if ends_at <= SystemTime::now() {
-            return Err(Error::WrongInput(
-                "The keys have ended already. Check the clock of this computer",
-            ));
+            return Err(NO_LONGER);
         }
         Keys::new(
             keys.access_key_id().unwrap_or_default().into(),

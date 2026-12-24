@@ -1,6 +1,7 @@
 //! The rules of Paguri: sessions, integrations, profiles, keys, the workspace file and the AWS files.
 //! No network, no keychain, no interface.
 
+pub mod address;
 pub mod aws_files;
 pub mod file;
 pub mod integration;
@@ -33,6 +34,8 @@ pub enum Error {
         line: usize,
         problem: &'static str,
     },
+    #[error("Sessions use this address: {}", sessions.join(", "))]
+    AddressInUse { sessions: Vec<String> },
     #[error("{path} was written by a newer version of Paguri")]
     NewerWorkspace { path: PathBuf },
 }

@@ -92,7 +92,7 @@ pub(crate) fn parent(path: &Path) -> &Path {
 }
 
 /// Makes a folder that is missing, open only to the user.
-pub(crate) fn make_folder(folder: &Path) -> Result<()> {
+pub fn make_folder(folder: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
