@@ -17,6 +17,10 @@
 - Q: Does quitting ask when sessions are active? → A: no. They stop and the app quits.
 - Q: And where there is no tray? → A: closing the window minimizes it, so that the app does not disappear while it runs.
 
+### Session 2026-12-24
+
+- Q: Does a session stop when its keys end without a network? → A: no. It stays active, and gets new keys as soon as the network is back. This changes FR-011 of 002.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Switch without the window (Priority: P1)
