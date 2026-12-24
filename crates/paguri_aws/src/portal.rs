@@ -3,6 +3,7 @@
 use std::time::{Duration, SystemTime};
 
 use aws_sdk_sso::config::retry::RetryConfig;
+use aws_sdk_sso::config::timeout::TimeoutConfig;
 use paguri_core::integration::AccountRole;
 use paguri_core::keys::Keys;
 use secrecy::{ExposeSecret, SecretString};
@@ -19,7 +20,10 @@ impl Client {
     /// Every role in every account, sorted. Dropping it cancels.
     pub async fn roles(&self, access_token: &SecretString) -> Result<Vec<AccountRole>> {
         let retries = RetryConfig::standard().with_max_attempts(TRIES);
-        let config = self.portal.config().to_builder().retry_config(retries);
+        // Only each try has a limit: the waits between so many are longer than that of a call.
+        let timeouts = TimeoutConfig::builder().disable_operation_timeout().build();
+        let config = self.portal.config().to_builder();
+        let config = config.retry_config(retries).timeout_config(timeouts);
         let portal = aws_sdk_sso::Client::from_conf(config.build());
 
         let mut accounts = Vec::new();

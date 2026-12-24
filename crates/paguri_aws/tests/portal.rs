@@ -82,6 +82,17 @@ async fn lists_200_accounts_five_at_a_time() {
     assert!(took < Duration::from_secs(30), "{took:?}");
 }
 
+/// All tries together take longer than one call for keys may.
+#[tokio::test(start_paused = true)]
+async fn a_slow_and_busy_aws_is_not_a_missing_network() {
+    let client = Client::stand_in("eu-west-1", |_| async {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        error(429, "TooManyRequestsException")
+    });
+    let answer = client.roles(&access_token()).await;
+    assert_eq!(answer, Err(Error::SlowedDown));
+}
+
 #[tokio::test(start_paused = true)]
 async fn no_account_is_not_a_failure() {
     let client = Client::stand_in("eu-west-1", |_| async { ok(json!({"accountList": []})) });
