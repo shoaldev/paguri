@@ -8,13 +8,17 @@
 
 **Input**: User description: The rest of what Leapp users expect: the web console, Copy, filters, saved segments and columns.
 
-**Design reference**: `../paguri-design` at `5d8fe10`. `screens/SessionActions.html` cards 1, 2, 6 and 7
+**Design reference**: `../paguri-design` at `5d8fe10`. `screens/SessionActions.html` cards 1, 2, 6 and 7, `screens/Options.html` (Web Console)
 
 ## Clarifications
 
 ### Session 2026-12-23
 
 - Q: What did the design guess? → A: Leapp’s documentation does not describe its filters, column chooser and the entries of Copy. Compare them with a running Leapp before planning.
+
+### Session 2026-12-24
+
+- Q: Where is the length of a console session set? → A: in Options, General, added by this spec and not by 006. Decided by the user.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -89,6 +93,7 @@ A person hides columns.
 - **FR-003**: Copy MUST offer the entries of the design; an entry that has no value for the session is not shown.
 - **FR-004**: Filters MUST combine, also with search. Segments MUST be kept between starts and can be deleted.
 - **FR-005**: Session MUST always be shown; the other columns can be hidden.
+- **FR-006**: Options, General MUST hold the length of a web console session, from 1 to 12 hours, at first 1 hour.
 
 ## Success Criteria *(mandatory)*
 

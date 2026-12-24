@@ -84,14 +84,14 @@ impl MainWindow {
                 "Change Region",
                 Icon::Globe,
                 18.,
-                None,
+                act(Self::change_region),
             ))
             .child(icon_button(
                 "change-profile",
                 "Change Named Profile",
                 Icon::Account,
                 18.,
-                None,
+                act(Self::change_profile),
             ))
             .child(divider())
             .child(icon_button(

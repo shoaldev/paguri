@@ -10,9 +10,10 @@ use gpui_kit::{
     Window, div, px,
 };
 use jiff::ZonedDateTime;
-use paguri_core::aws_files::Question;
 use paguri_core::integration::IntegrationId;
+use paguri_core::list::Column;
 use paguri_core::profile::ProfileName;
+use paguri_core::session::Session;
 use paguri_service::{Error, Kind, Step};
 
 use crate::assets::{Icon, icon};
@@ -188,18 +189,21 @@ pub fn failed(alias: Option<&str>, renewing: bool, error: &Error) -> Message {
     Message::new(level, titled(alias, title), text)
 }
 
-/// Until 006 asks whether to replace it (research R7).
-pub fn in_use(alias: Option<&str>, profile: &ProfileName, question: &Question) -> Message {
-    let files = question.files.iter().map(|f| f.path.display().to_string());
-    let files = files.collect::<Vec<_>>().join(" and ");
+/// Two sessions with one profile: the later one has it.
+pub fn stopped_by_another(old: &Session, new: &Session, profile: &ProfileName) -> Message {
     Message::new(
-        Level::Error,
-        titled(alias, &format!("the profile {profile} is in use")),
-        format!(
-            "It is in {files} and Paguri did not write it. Rename it there, or give the session \
-             another profile."
-        ),
+        Level::Information,
+        format!("{} stopped", full_name(old)),
+        format!("{} has the same named profile, {profile}.", full_name(new)),
     )
+}
+
+/// With the role: sessions of one account have the same alias.
+pub fn full_name(session: &Session) -> String {
+    match Column::Role.text(session) {
+        "" => session.alias.clone(),
+        role => format!("{} · {role}", session.alias),
+    }
 }
 
 fn titled(alias: Option<&str>, title: &str) -> String {
@@ -300,6 +304,8 @@ mod tests {
     use core::prelude::v1::test;
     use paguri_aws::Error as Aws;
     use paguri_core::Error as Core;
+    use paguri_core::session::SessionKind;
+    use paguri_core::workspace::Workspace;
 
     fn starting(error: impl Into<Error>) -> Message {
         failed(Some("Shop"), false, &error.into())
@@ -453,6 +459,35 @@ mod tests {
         }
         assert_eq!(no_roles("X").level, Level::Information);
         assert!(!no_roles("X").stays);
+    }
+
+    #[test]
+    fn says_who_has_the_profile_now() {
+        let mut workspace = Workspace::default();
+        let start_url = "https://example.awsapps.com/start";
+        let company = workspace.add_integration("Example".into(), start_url, "eu-west-1".into());
+        let company = company.unwrap();
+        let mut add = |alias: &str, kind| {
+            let profile = ProfileName::default();
+            let id = workspace.add_session(alias.into(), kind, profile, "eu-west-1".into());
+            workspace.session(id.unwrap()).unwrap().clone()
+        };
+        let role = |role: &str| SessionKind::SingleSignOn {
+            integration: company,
+            account_id: "111122223333".into(),
+            role: role.into(),
+        };
+        let old = add("Shop Production", role("ReadOnlyAccess"));
+        let new = add("Shop Production", role("AdministratorAccess"));
+        let profile = ProfileName::new("shop-prod").unwrap();
+        let message = stopped_by_another(&old, &new, &profile);
+        assert_eq!(message.title, "Shop Production · ReadOnlyAccess stopped");
+        assert_eq!(
+            message.text,
+            "Shop Production · AdministratorAccess has the same named profile, shop-prod."
+        );
+        assert_eq!((message.level, message.stays), (Level::Information, false));
+        assert_eq!(full_name(&add("CI User", SessionKind::IamUser)), "CI User");
     }
 
     #[test]

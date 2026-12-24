@@ -570,6 +570,111 @@ async fn a_session_of_a_deleted_profile_takes_default_over() {
     assert!(!app.credentials().contains("[p]"));
 }
 
+fn uses(session: SessionId, profile: &str) -> Command {
+    Command::UseProfile {
+        session,
+        profile: name(profile),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_gets_a_new_name() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.send(uses(session, "team/new"));
+    let snapshot = app.settle().await;
+    assert_eq!(snapshot.profiles, ["default", "p", "team/new"].map(name));
+    assert_eq!(states(&snapshot), [State::Inactive]);
+
+    app.activate(session, 1).await;
+    app.send(uses(session, "team/new"));
+    assert_eq!(states(&app.settle().await), [State::Active]);
+    assert!(app.requests.try_recv().is_err(), "it has this one");
+
+    app.send(uses(session, "q"));
+    let (asked, starting) = app.request().await;
+    assert_eq!(asked.profile, name("q"));
+    assert_eq!(app.credentials(), "", "the old entry goes first");
+
+    // While it starts.
+    app.send(uses(session, "r"));
+    let (asked, reply) = app.request().await;
+    assert_eq!(asked.profile, name("r"));
+    // Nobody waits for these any more.
+    let _ = starting.send(Ok(app.keys(2, HOUR)));
+    app.settle().await;
+    assert_eq!(app.credentials(), "");
+    reply.send(Ok(app.keys(3, HOUR))).unwrap();
+    app.state(session, State::Active).await;
+    assert!(app.credentials().starts_with("[r]\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_name_of_somebody_else_asks() {
+    let mut app = App::with(FOREIGN, "");
+    let session = app.add("a", "mine").await;
+    app.activate(session, 1).await;
+    app.send(uses(session, "p"));
+    question(&mut app).await;
+    let snapshot = app.settle().await;
+    assert_eq!(states(&snapshot), [State::Inactive]);
+    assert_eq!(snapshot.sessions[0].0.profile, name("p"));
+    assert_eq!(app.credentials(), FOREIGN);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_name_in_use_stops_the_other_once_the_keys_are_there() {
+    let mut app = App::new();
+    let first = app.add("a", "p").await;
+    let second = app.add("b", "q").await;
+    app.activate(first, 1).await;
+    app.activate(second, 2).await;
+    app.send(uses(second, "p"));
+    let (_, reply) = app.request().await;
+    let snapshot = app.settle().await;
+    assert_eq!(states(&snapshot), [State::Active, State::Pending]);
+    reply.send(Ok(app.keys(3, HOUR))).unwrap();
+    let snapshot = app.settle().await;
+    assert_eq!(states(&snapshot), [State::Inactive, State::Active]);
+    assert!(app.credentials().contains("ASIA3"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_that_cannot_be_saved_stops_nothing() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    let before = app.credentials();
+    let file = app.folder.path().join("paguri/workspace.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    app.send(uses(session, "q"));
+    assert!(matches!(app.failure().await, Error::Core(_)));
+    let snapshot = app.settle().await;
+    assert_eq!(states(&snapshot), [State::Active]);
+    assert_eq!(snapshot.profiles, ["default", "p"].map(name));
+    assert_eq!(app.credentials(), before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_default_region_is_kept_and_restarts_nothing() {
+    let mut app = App::new();
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.send(Command::SetDefaultRegion("eu west 1".into()));
+    app.failure().await;
+    app.send(Command::SetDefaultRegion("eu-west-1".into()));
+    let snapshot = app.settle().await;
+    assert_eq!(snapshot.default_region, "eu-west-1");
+    assert_eq!(states(&snapshot), [State::Active]);
+    assert!(app.requests.try_recv().is_err());
+
+    app.send(Command::ShutDown);
+    app.runner.await.unwrap();
+    let mut app = App::open(app.folder);
+    assert_eq!(app.settle().await.default_region, "eu-west-1");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_change_that_fails_stops_nothing() {
     let mut app = App::new();

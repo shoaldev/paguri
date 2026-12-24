@@ -2,9 +2,12 @@
 
 mod action_bar;
 mod assets;
+mod change;
+mod fields;
 mod integration_form;
 mod messages;
 mod notifications;
+mod options;
 mod sidebar;
 mod table;
 #[cfg(test)]

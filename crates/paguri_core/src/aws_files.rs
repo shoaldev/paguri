@@ -54,6 +54,8 @@ pub struct ForeignFile {
     pub path: PathBuf,
     /// Where the copy is going to be.
     pub copy: PathBuf,
+    /// The config file, of which only the lines about the role and Single Sign-On go.
+    pub config: bool,
 }
 
 /// Agrees to replace what was found, and nothing that came later.
@@ -136,18 +138,19 @@ fn ask(
     {
         return Ok(None);
     }
-    let foreign = |path: &Path| ForeignFile {
+    let foreign = |path: &Path, config| ForeignFile {
         path: path.into(),
+        config,
         copy: copies(path)
             .find(|copy| fs::symlink_metadata(copy).is_err())
             .unwrap_or_default(),
     };
     let mut files = Vec::new();
     if found.credentials.is_some() {
-        files.push(foreign(&paths.credentials));
+        files.push(foreign(&paths.credentials, false));
     }
     if found.config.is_some() {
-        files.push(foreign(&paths.config));
+        files.push(foreign(&paths.config, true));
     }
     Ok(Some(Question {
         files,
@@ -572,6 +575,7 @@ mod tests {
             .map(|f| fs::read_to_string(&f.copy).unwrap())
             .collect();
         assert_eq!(copies, [credentials, config]);
+        assert!(!question.files[0].config && question.files[1].config);
         assert_eq!(f.config(), "[profile p]\nregion = x\n");
         remove(&mut f.store, &p()).unwrap();
         assert_eq!(f.credentials(), "[q]\n");

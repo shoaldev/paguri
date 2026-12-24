@@ -20,7 +20,7 @@ use paguri_service::{Command, Link};
 use crate::assets::{Icon, aws, icon};
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{icon_button, on_click, pressable, turning};
-use crate::window::{MainWindow, OpenMenu};
+use crate::window::{Agree, MainWindow, OpenMenu};
 
 impl MainWindow {
     pub(crate) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -240,7 +240,9 @@ impl MainWindow {
             n => format!("Its {n} sessions go too, and you are logged out."),
         };
         let command = Command::DeleteIntegration(id);
-        self.ask(title.into(), text.into(), command, window, cx);
+        let text = SharedString::from(text);
+        let text = move || text.clone().into_any_element();
+        self.ask(title.into(), Agree::Delete, text, command, window, cx);
     }
 }
 

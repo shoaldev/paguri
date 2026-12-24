@@ -11,10 +11,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::{Root, WindowExt as _};
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, SystemNotificationResponse,
-    TestAppContext, Window,
+    AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, MouseButton,
+    SystemNotificationResponse, TestAppContext, Window,
 };
 use paguri_core::aws_files::Paths;
 use paguri_core::integration::IntegrationId;
@@ -175,12 +175,11 @@ impl<'a> Harness<'a> {
 
     fn click(&mut self, label: &str) {
         self.act(|w, cx| {
-            let path = w.find_by_label(label).path().to_vec();
-            let (id, scope) = path.split_last().unwrap();
-            match scope.last() {
-                Some(scope) => w.within(scope.clone()).click(id.clone(), cx),
-                None => w.click(id.clone(), cx),
-            }
+            // Not by its place among the elements: dialogs that lie on each other share theirs.
+            let at = w.find_by_label(label).bounds().center();
+            w.pointer_move(at, None, cx);
+            w.pointer_down(at, MouseButton::Left, cx);
+            w.pointer_up(at, MouseButton::Left, cx);
         });
     }
 
@@ -228,6 +227,36 @@ impl<'a> Harness<'a> {
         };
         let _ = reply.send(answer.map(|()| keys()));
         self.settle();
+    }
+
+    fn credentials(&self) -> String {
+        fs::read_to_string(self.folder.path().join(".aws/credentials")).unwrap()
+    }
+
+    /// Profile and region of the only session with this role.
+    fn profile_and_region(&mut self, role: &str) -> (String, String) {
+        self.view.read_with(self.cx, |v, _| {
+            let sessions = &v.snapshot.as_ref().unwrap().sessions;
+            let is = |s: &Session| paguri_core::list::Column::Role.text(s) == role;
+            let (session, _) = sessions.iter().find(|(s, _)| is(s)).unwrap();
+            (session.profile.to_string(), session.region.clone())
+        })
+    }
+
+    fn profiles(&mut self) -> Vec<String> {
+        self.view.read_with(self.cx, |v, _| {
+            v.profiles().iter().map(ToString::to_string).collect()
+        })
+    }
+
+    /// The dialogs that closed leave.
+    fn closed(&mut self) {
+        self.later(Duration::from_secs(1));
+    }
+
+    fn dialog(&mut self) -> bool {
+        self.closed();
+        self.act(|w, cx| w.has_active_dialog(cx))
     }
 
     fn table_has_focus(&mut self) -> bool {
@@ -374,7 +403,7 @@ fn the_bar_acts_on_the_selected_session(cx: &mut TestAppContext) {
     });
 
     // What a later spec makes work does nothing.
-    app.act(|w, cx| w.within("action-bar").click("change-region", cx));
+    app.act(|w, cx| w.within("action-bar").click("web-console", cx));
     app.act(|w, cx| w.within("action-bar").click("start", cx));
     assert_eq!(app.state("Audit"), State::Inactive);
 }
@@ -474,7 +503,7 @@ fn pins(cx: &mut TestAppContext) {
 
     for _ in 0..2 {
         app.act(|w, cx| w.right_click(("row", 0usize), cx));
-        app.press("down down enter");
+        app.press("down down down enter");
     }
     assert!(app.rows().is_empty());
     assert!(app.has("No pinned sessions. Pin one from its menu."));
@@ -527,22 +556,22 @@ fn everything_by_keyboard(cx: &mut TestAppContext) {
     app.press("enter");
     assert_eq!(app.state("Admin"), State::Inactive);
 
-    // The second entry of the menu pins.
+    // The third entry of the menu pins.
     for key in ["shift-f10", "menu"] {
-        app.press(&format!("{key} down down enter"));
+        app.press(&format!("{key} down down down enter"));
         assert!(app.table_has_focus());
     }
     let pinned = |app: &mut Harness| app.act(|w, _| w.find_all_by_label("Unpin Session").len());
     assert_eq!(pinned(&mut app), 0, "pinned and unpinned");
 
     // `Enter` on the question is Cancel until Tab went to Delete.
-    app.press("shift-f10 down down down enter");
+    app.press("shift-f10 down down down down enter");
     assert!(app.has("Delete Shop?"));
     app.press("enter");
     app.later(Duration::from_secs(1));
     assert_eq!(app.rows().len(), 2);
     assert!(app.table_has_focus());
-    app.press("shift-f10 down down down enter tab enter");
+    app.press("shift-f10 down down down down enter tab enter");
     app.later(Duration::from_secs(1));
     assert_eq!(app.rows(), ["Shop ReadOnly"]);
 
@@ -564,16 +593,16 @@ fn tab_goes_through_what_works(cx: &mut TestAppContext) {
         stops.push(now);
         app.press("tab");
     }
-    // Sidebar button, sync, search, two sections, +, one integration, Add Integration, five column
-    // names, table, start, pin, delete.
-    assert_eq!(stops.len(), 17);
+    // Sidebar button, search, sync, options, two sections, +, one integration, Add Integration, five
+    // column names, table, start, region, profile, pin, delete.
+    assert_eq!(stops.len(), 20);
 }
 
 #[gpui_kit::test]
 fn a_column_name_and_a_section_by_keyboard(cx: &mut TestAppContext) {
     let mut app = Harness::new(cx);
-    // Over Sync.
-    app.press("secondary-f tab tab");
+    // Over Sync and Options.
+    app.press("secondary-f tab tab tab");
     app.press("tab enter");
     assert_eq!(app.rows(), ["Billing Audit"], "Pinned");
     app.press("shift-tab space");
@@ -614,18 +643,6 @@ fn a_warning_leaves(cx: &mut TestAppContext) {
     app.later(Duration::from_secs(6));
     app.later(Duration::from_secs(1));
     assert_eq!(app.messages(), 0);
-}
-
-#[gpui_kit::test]
-fn a_profile_of_somebody_else_is_left_alone(cx: &mut TestAppContext) {
-    let theirs = "[billing]\naws_access_key_id = theirs\n";
-    let mut app = Harness::with(cx, &SAMPLES, theirs);
-    app.act(|w, cx| w.double_click(("row", 2usize), cx));
-    assert!(app.requests.is_empty(), "asks before it gets keys");
-    assert_eq!(app.messages(), 1);
-    assert_eq!(app.state("Audit"), State::Inactive);
-    let credentials = fs::read_to_string(app.folder.path().join(".aws/credentials"));
-    assert_eq!(credentials.unwrap(), theirs);
 }
 
 // Layout.
@@ -774,8 +791,8 @@ fn sync_needs_an_integration(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_menu_of_an_integration_by_keyboard(cx: &mut TestAppContext) {
     let mut app = Harness::new(cx);
-    // Over Sync, two sections and +.
-    app.press("secondary-f tab tab tab tab tab");
+    // Over Sync, Options, two sections and +.
+    app.press("secondary-f tab tab tab tab tab tab");
     for key in ["enter", "space", "shift-f10", "menu"] {
         app.press(key);
         assert!(app.has("Logout"), "{key}");
@@ -941,4 +958,357 @@ fn deleting_an_integration_asks_first(cx: &mut TestAppContext) {
         assert_eq!(app.rows().len(), left);
     }
     assert!(!app.has("Example Corp, logged out"));
+}
+
+// 006, story 4: a name that is in the AWS files already.
+
+const THEIRS: &str = "[billing]\naws_access_key_id = theirs\n";
+
+#[gpui_kit::test]
+fn a_profile_of_somebody_else_is_left_alone(cx: &mut TestAppContext) {
+    let mut app = Harness::with(cx, &SAMPLES, THEIRS);
+    for key in ["enter", "escape"] {
+        app.act(|w, cx| w.double_click(("row", 2usize), cx));
+        assert!(app.requests.is_empty(), "asks before it gets keys");
+        assert!(app.has("Replace billing?"));
+        assert_eq!(app.state("Audit"), State::Inactive);
+        app.press(key);
+        assert!(!app.dialog(), "{key}");
+        assert!(app.requests.is_empty(), "{key} is Cancel");
+    }
+    assert_eq!(app.credentials(), THEIRS);
+    assert_eq!(app.messages(), 0);
+    assert!(app.table_has_focus());
+}
+
+#[gpui_kit::test]
+fn replaces_and_keeps_a_copy(cx: &mut TestAppContext) {
+    let mut app = Harness::with(cx, &SAMPLES, THEIRS);
+    app.act(|w, cx| w.double_click(("row", 2usize), cx));
+    // Written by somebody while the question was open: the answer was about something else.
+    let later = THEIRS.replace("theirs", "later");
+    let file = app.folder.path().join(".aws/credentials");
+    fs::write(&file, &later).unwrap();
+    app.click("Replace");
+    assert!(app.requests.is_empty());
+    app.closed();
+    assert!(app.has("Replace billing?"), "asks again");
+
+    app.press("shift-tab enter");
+    app.answer(Ok(()));
+    assert!(!app.dialog());
+    assert_eq!(app.state("Audit"), State::Active);
+    assert!(
+        app.credentials()
+            .starts_with("[billing]\naws_access_key_id = ASIA1")
+    );
+    let copy = file.with_extension("before-paguri");
+    assert_eq!(fs::read_to_string(copy).unwrap(), later);
+}
+
+#[gpui_kit::test]
+fn a_second_question_takes_the_place_of_the_first(cx: &mut TestAppContext) {
+    let mut app = Harness::with(cx, &SAMPLES, THEIRS);
+    let id = app.view.read_with(app.cx, |v, _| {
+        let sessions = &v.snapshot.as_ref().unwrap().sessions;
+        sessions[2].0.id()
+    });
+    for _ in 0..2 {
+        app.view.read_with(app.cx, |v, _| v.toggle(id));
+        app.settle();
+    }
+    app.closed();
+    app.press("escape");
+    assert!(!app.dialog());
+}
+
+// 006, story 1: another profile or region.
+
+#[gpui_kit::test]
+fn a_session_gets_a_new_profile(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.act(|w, cx| w.double_click(("row", 2usize), cx));
+    app.answer(Ok(()));
+    let row = app
+        .rows()
+        .iter()
+        .position(|r| r == "Billing Audit")
+        .unwrap();
+    app.act(|w, cx| w.right_click(("row", row), cx));
+    app.press("down down right enter");
+    assert!(app.has("Change Named Profile"));
+    // The last one is there whatever is searched for.
+    app.press("enter");
+    app.type_text("nothing like it");
+    app.press("down enter");
+    let wrong = |app: &mut Harness| {
+        app.view.read_with(app.cx, |v, cx| {
+            let (_, change) = v.change.as_ref().expect("the dialog");
+            change.read(cx).wrong.clone()
+        })
+    };
+    app.press("enter");
+    assert_eq!(wrong(&mut app).as_deref(), Some("A profile needs a name."));
+    app.type_text("team new");
+    assert_eq!(wrong(&mut app), None, "goes when the field changes");
+    app.click("Change");
+    assert!(wrong(&mut app).is_some());
+    app.press("secondary-a");
+    app.type_text(" team/new ");
+    app.press("enter");
+    assert!(!app.dialog());
+    assert!(app.table_has_focus());
+    assert_eq!(app.state("Audit"), State::Pending, "it restarts");
+    assert_eq!(app.credentials(), "");
+    app.answer(Ok(()));
+    assert!(app.credentials().starts_with("[team/new]\n"));
+    assert_eq!(app.profile_and_region("Audit").0, "team/new");
+}
+
+#[gpui_kit::test]
+fn a_session_gets_a_profile_of_the_list(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.act(|w, cx| w.click(("row", 0usize), cx));
+    app.act(|w, cx| w.within("action-bar").click("change-profile", cx));
+    // `Enter` opens the list. By name after default: billing, ci, shop-prod.
+    app.press("enter");
+    app.type_text("BILL");
+    app.press("enter");
+    assert_eq!(app.profile_and_region("ReadOnly").0, "shop-prod", "not yet");
+    app.click("Change");
+    assert!(!app.dialog());
+    assert_eq!(app.profile_and_region("ReadOnly").0, "billing");
+
+    // No difference, and three ways to leave.
+    app.act(|w, cx| w.within("action-bar").click("change-profile", cx));
+    app.click("Change");
+    assert!(!app.dialog());
+    for leave in ["escape", "tab tab enter"] {
+        app.act(|w, cx| w.within("action-bar").click("change-profile", cx));
+        app.press("enter up enter");
+        app.press(leave);
+        assert!(!app.dialog(), "{leave}");
+        assert_eq!(app.profile_and_region("ReadOnly").0, "billing");
+    }
+    assert_eq!(app.messages(), 0);
+    assert_eq!(app.profiles(), ["default", "billing", "ci", "shop-prod"]);
+}
+
+#[gpui_kit::test]
+fn a_session_gets_another_region(cx: &mut TestAppContext) {
+    let samples = [("Shop", "Admin", "shop-prod", "xx-future-1", true)];
+    let mut app = Harness::with(cx, &samples, "");
+    app.act(|w, cx| w.double_click(("row", 0usize), cx));
+    app.answer(Ok(()));
+    app.act(|w, cx| w.within("action-bar").click("change-region", cx));
+    app.click("Change");
+    assert!(!app.dialog());
+    let now = app.profile_and_region("Admin").1;
+    assert_eq!(
+        now, "xx-future-1",
+        "it is not in the list, but it is chosen"
+    );
+    assert_eq!(app.state("Admin"), State::Active);
+
+    app.press("shift-f10 down down right down enter");
+    assert!(app.has("Change Region"));
+    app.press("enter");
+    app.type_text("eu-west-1");
+    app.press("enter tab enter");
+    assert!(!app.dialog());
+    app.answer(Ok(()));
+    assert_eq!(app.profile_and_region("Admin").1, "eu-west-1");
+    assert!(app.credentials().contains("region = eu-west-1"));
+    assert!(app.view.read_with(app.cx, |v, _| {
+        v.snapshot.as_ref().unwrap().sessions[0].0.pinned
+    }));
+}
+
+#[gpui_kit::test]
+fn a_session_that_goes_takes_its_dialog_along(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.act(|w, cx| w.click(("row", 0usize), cx));
+    app.act(|w, cx| w.within("action-bar").click("change-profile", cx));
+    app.view.read_with(app.cx, |v, _| {
+        v.send(Command::DeleteSession(v.selected.unwrap()));
+    });
+    app.settle();
+    assert!(!app.dialog());
+}
+
+// 006, story 2: two sessions with one profile.
+
+#[gpui_kit::test]
+fn says_which_session_stopped(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.act(|w, cx| w.double_click(("row", 0usize), cx));
+    app.answer(Ok(()));
+    app.act(|w, cx| w.double_click(("row", 1usize), cx));
+    assert_eq!(app.messages(), 0, "the first goes on until there are keys");
+    app.answer(Ok(()));
+    assert_eq!(app.state("ReadOnly"), State::Inactive);
+    assert_eq!(app.state("Admin"), State::Active);
+    assert_eq!(app.messages(), 1);
+    app.later(Duration::from_secs(6));
+    app.later(Duration::from_secs(1));
+    assert_eq!(app.messages(), 0, "it leaves");
+}
+
+// 006, story 3: Options.
+
+fn open_profiles(app: &mut Harness) {
+    app.click("Options");
+    app.click("Profiles");
+}
+
+#[gpui_kit::test]
+fn options_open_and_close(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    for leave in ["escape", "Done"] {
+        // Over Sync.
+        app.press("secondary-f tab tab enter");
+        assert!(app.has("AWS Region"), "opens with General");
+        match leave {
+            "Done" => app.click("Done"),
+            key => app.press(key),
+        }
+        assert!(!app.dialog(), "{leave}");
+        assert!(!app.has("AWS Region"));
+    }
+}
+
+#[gpui_kit::test]
+fn a_default_region_applies_at_once(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Options");
+    app.click("AWS Region");
+    app.type_text("eu-west-1");
+    app.press("enter");
+    let region = |app: &mut Harness| {
+        app.view.read_with(app.cx, |v, _| {
+            v.snapshot.as_ref().unwrap().default_region.clone()
+        })
+    };
+    assert_eq!(region(&mut app), "eu-west-1");
+    assert_eq!(app.profile_and_region("Audit").1, "us-east-1");
+    assert!(app.has("Done"), "stays open");
+}
+
+#[gpui_kit::test]
+fn profiles_by_keyboard(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Options");
+    app.press("tab enter");
+    // The field, Add, two buttons for billing, Rename ci.
+    app.press("tab tab tab tab tab space");
+    app.press("secondary-a");
+    app.type_text("build");
+    app.press("enter");
+    assert_eq!(app.profiles(), ["default", "billing", "build", "shop-prod"]);
+    // Add, two buttons for billing, Rename build, Delete build.
+    let delete = "tab tab tab tab tab enter";
+    app.press(delete);
+    assert!(app.has("Delete build?"));
+    app.press("enter");
+    app.closed();
+    assert_eq!(app.profiles().len(), 4, "Cancel has the focus");
+    app.press(delete);
+    app.press("tab enter");
+    app.closed();
+    assert_eq!(app.profiles(), ["default", "billing", "shop-prod"]);
+    // The focus is in the field.
+    app.type_text("team");
+    app.press("enter");
+    assert_eq!(app.profiles().len(), 4);
+    // Add, and two buttons for each of three.
+    app.press("tab tab tab tab tab tab tab tab");
+    app.press("enter");
+    assert!(!app.dialog());
+}
+
+#[gpui_kit::test]
+fn a_line_with_the_focus_is_scrolled_into_view(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    for n in 10..40 {
+        let name = ProfileName::new(format!("z{n}")).unwrap();
+        app.view
+            .read_with(app.cx, |v, _| v.send(Command::AddProfile(name)));
+    }
+    open_profiles(&mut app);
+    // Back over General, × and Done.
+    app.press("shift-tab shift-tab shift-tab shift-tab");
+    app.act(|w, _| {
+        let last = w.find_by_label("Delete z39").bounds();
+        let done = w.find_by_label("Done").bounds();
+        assert!(last.bottom() < done.top(), "{last:?} {done:?}");
+    });
+    app.press("enter");
+    assert!(app.has("Delete z39?"));
+}
+
+#[gpui_kit::test]
+fn adds_and_renames_profiles(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.act(|w, cx| w.double_click(("row", 1usize), cx));
+    app.answer(Ok(()));
+    open_profiles(&mut app);
+    assert!(!app.has("Rename default") && !app.has("Delete default"));
+    app.click("Add a new named profile");
+    for wrong in ["not a name", "ci"] {
+        app.type_text(wrong);
+        app.click("Add");
+        assert_eq!(app.profiles().len(), 4, "{wrong}");
+        app.press("secondary-a");
+    }
+    app.type_text("Team");
+    app.press("enter");
+    // By name, whatever the case.
+    let expected = ["default", "billing", "ci", "shop-prod", "Team"];
+    assert_eq!(app.profiles(), expected);
+
+    app.click("Rename shop-prod");
+    app.press("escape");
+    assert!(app.has("Add"), "only the renaming ends");
+    app.click("Rename shop-prod");
+    app.press("secondary-a");
+    app.type_text("Team");
+    app.click("Rename");
+    assert_eq!(app.profiles(), expected, "it is used");
+    app.press("secondary-a");
+    app.type_text("shop");
+    app.click("Rename");
+    assert_eq!(app.profile_and_region("ReadOnly").0, "shop");
+    assert_eq!(app.state("Admin"), State::Pending, "it restarts");
+    app.answer(Ok(()));
+    assert!(app.credentials().starts_with("[shop]\n"));
+    app.press("escape");
+    assert!(!app.dialog());
+}
+
+#[gpui_kit::test]
+fn deleting_a_profile_asks_first(cx: &mut TestAppContext) {
+    let mut app = Harness::with(cx, &SAMPLES, "[default]\nregion = theirs\n");
+    app.act(|w, cx| w.double_click(("row", 1usize), cx));
+    app.answer(Ok(()));
+    open_profiles(&mut app);
+    app.click("Delete shop-prod");
+    assert!(app.has("Delete shop-prod?"));
+    app.click("Cancel");
+    app.closed();
+    assert_eq!(app.profiles().len(), 4);
+
+    app.click("Delete shop-prod");
+    app.click("Delete");
+    app.closed();
+    assert_eq!(app.profiles(), ["default", "billing", "ci"]);
+    assert_eq!(app.profile_and_region("ReadOnly").0, "default");
+    // The active one starts again, over somebody else's `default`.
+    assert!(app.has("Replace default?"));
+    app.press("escape");
+    app.closed();
+    assert!(app.has("Delete ci"), "Options is still there");
+    assert_eq!(app.state("Admin"), State::Inactive);
+    app.type_text("team");
+    app.press("enter");
+    assert_eq!(app.profiles().len(), 4, "the focus is in the field");
 }

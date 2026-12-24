@@ -35,7 +35,9 @@ macro_rules! icons {
 icons! {
     Account => "account",
     Add => "add",
+    Check => "check",
     ChevronDown => "chevron-down",
+    ChevronRight => "chevron-right",
     ChevronUp => "chevron-up",
     WindowClose => "chrome-close",
     WindowMaximize => "chrome-maximize",
@@ -56,6 +58,7 @@ icons! {
     Search => "search",
     Settings => "settings-gear",
     SignOut => "sign-out",
+    Star => "star-empty",
     Sync => "sync",
     Table => "table",
     Trash => "trash",
@@ -63,7 +66,10 @@ icons! {
 }
 
 /// The components ask for these by names of their own.
-const REPLACED: [(IconName, Icon); 5] = [
+const REPLACED: [(IconName, Icon); 8] = [
+    (IconName::Check, Icon::Check),
+    (IconName::ChevronDown, Icon::ChevronDown),
+    (IconName::ChevronRight, Icon::ChevronRight),
     (IconName::Close, Icon::Close),
     (IconName::WindowClose, Icon::WindowClose),
     (IconName::WindowMaximize, Icon::WindowMaximize),

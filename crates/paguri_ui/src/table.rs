@@ -379,11 +379,11 @@ impl MainWindow {
             Icon::Stop
         };
         let view = cx.entity();
-        let menu = PopupMenu::build(window, cx, |menu, _, _| {
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let item =
-                |name: &'static str,
-                 shown: Icon,
-                 f: fn(&mut Self, _, &mut Window, &mut Context<Self>)| {
+                move |name: &'static str,
+                      shown: Icon,
+                      f: fn(&mut Self, _, &mut Window, &mut Context<Self>)| {
                     let view = view.clone();
                     PopupMenuItem::new(name)
                         .icon(MenuIcon::new(shown).size(px(16.)))
@@ -391,8 +391,17 @@ impl MainWindow {
                             view.update(cx, |v, cx| f(v, id, window, cx));
                         })
                 };
+            let in_change = item.clone();
+            let change = Some(MenuIcon::new(Icon::Star).size(px(16.)));
             menu.min_w(px(212.))
                 .item(item(start, start_icon, |v, id, _, _| v.toggle(id)))
+                .separator()
+                .submenu_with_icon(change, "Change", window, cx, move |menu, _, _| {
+                    let item = &in_change;
+                    menu.min_w(px(150.))
+                        .item(item("Named Profile", Icon::Account, Self::change_profile))
+                        .item(item("Region", Icon::Globe, Self::change_region))
+                })
                 .separator()
                 .item(item(pin, Icon::Pin, |v, id, _, _| v.toggle_pin(id)))
                 .item(item("Delete Session", Icon::Trash, Self::ask_to_delete))

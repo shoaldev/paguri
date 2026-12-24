@@ -78,6 +78,11 @@ impl MainWindow {
     }
 
     fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let options =
+            on_click(move |window, cx| view.update(cx, |v, cx| v.open_options(window, cx)));
+        // Without a service there is nothing to choose.
+        let options = options.filter(|_| self.snapshot.is_some());
         div()
             .h_full()
             .flex_1()
@@ -98,7 +103,13 @@ impl MainWindow {
             .child(self.search_field(cx))
             .child(self.sync_button(cx))
             .child(div().flex_1())
-            .child(icon_button("options", "Options", Icon::Settings, 16., None))
+            .child(icon_button(
+                "options",
+                "Options",
+                Icon::Settings,
+                16.,
+                options,
+            ))
             .when(!BUTTONS_AT_THE_LEFT, |d| d.child(divider()))
     }
 

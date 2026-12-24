@@ -63,6 +63,13 @@ impl Workspace {
         &self.default_region
     }
 
+    /// For sessions that are added later.
+    pub fn set_default_region(&mut self, region: String) -> Result<()> {
+        check_region(&region)?;
+        self.default_region = region;
+        Ok(())
+    }
+
     pub fn profiles(&self) -> &[ProfileName] {
         &self.profiles
     }
@@ -224,6 +231,16 @@ impl Workspace {
         self.check_session(&session)?;
         let old = self.sessions.iter_mut().find(|s| s.id == session.id);
         *old.ok_or(NO_SESSION)? = session;
+        Ok(())
+    }
+
+    /// Adds the profile if there is none with this name.
+    pub fn use_profile(&mut self, id: SessionId, name: ProfileName) -> Result<()> {
+        let session = self.sessions.iter_mut().find(|s| s.id == id);
+        session.ok_or(NO_SESSION)?.profile = name.clone();
+        if !self.profiles.contains(&name) {
+            self.profiles.push(name);
+        }
         Ok(())
     }
 
@@ -508,6 +525,42 @@ mod tests {
         assert!(workspace.change_session(session.clone()).is_err());
         workspace.add_profile(name("missing")).unwrap();
         workspace.change_session(session).unwrap();
+    }
+
+    #[test]
+    fn a_session_can_use_a_new_name() {
+        let mut workspace = Workspace::default();
+        let id = add(&mut workspace, "a", "default");
+        for profile in ["shop-prod", "Shop-Prod", "shop-prod"] {
+            workspace.use_profile(id, name(profile)).unwrap();
+            assert_eq!(workspace.session(id).unwrap().profile, name(profile));
+        }
+        let all = ["default", "shop-prod", "Shop-Prod"].map(name);
+        assert_eq!(workspace.profiles(), all, "each once, and case counts");
+
+        workspace.delete_session(id).unwrap();
+        assert!(workspace.use_profile(id, name("other")).is_err());
+        assert_eq!(workspace.profiles(), all);
+        assert!(workspace.is_sound());
+    }
+
+    #[test]
+    fn the_default_region_is_for_new_sessions() {
+        let mut workspace = Workspace::default();
+        let id = company(&mut workspace);
+        let list = roles(&[("Shop", SHOP, "Admin"), ("Shop", SHOP, "ReadOnly")]);
+        workspace.sync(id, &list[..1]).unwrap();
+        for wrong in ["", "eu west 1"] {
+            assert!(workspace.set_default_region(wrong.into()).is_err());
+        }
+        assert_eq!(workspace.default_region(), "us-east-1");
+        workspace.set_default_region("eu-west-1".into()).unwrap();
+        workspace.sync(id, &list).unwrap();
+        let expected = [
+            "Shop Admin default us-east-1",
+            "Shop ReadOnly default eu-west-1",
+        ];
+        assert_eq!(shown(&workspace), expected);
     }
 
     #[test]

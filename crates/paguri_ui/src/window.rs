@@ -1,6 +1,7 @@
 //! The window: what the service says, and the little it holds itself (FR-009): section, search,
 //! sort, selection and layout.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -13,21 +14,23 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyBinding, NoAction, ParentElement as _, Pixels, Point, Render, SharedString,
-    Styled as _, Subscription, Task, Window, WindowBounds, actions, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyBinding, NoAction, ParentElement as _, Pixels, Point,
+    Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds, actions, div, px,
 };
 use paguri_core::integration::{Integration, IntegrationId};
 use paguri_core::layout::{Layout, Mode, Place};
 use paguri_core::list::{self, Column, Section, Sort};
+use paguri_core::profile::ProfileName;
 use paguri_core::session::{Session, SessionId, SessionKind, State};
 use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Snapshot, Waiting};
 
 use crate::assets::{Icon, mark};
+use crate::change::Change;
 use crate::integration_form::Form;
 use crate::table::{self, Sessions};
 use crate::theme::{self, TextSize as _, color};
-use crate::widgets::{button, on_click};
+use crate::widgets::{button, on_click, quiet_button};
 use crate::{messages, notifications};
 
 actions!(
@@ -56,6 +59,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("menu", OpenMenu, table),
         KeyBinding::new("shift-f10", OpenMenu, Some("Integration")),
         KeyBinding::new("menu", OpenMenu, Some("Integration")),
+        // The dialog would take it from the button that has the focus.
+        KeyBinding::new("enter", NoAction, Some("Options")),
         // The table would select a column, and with it no session.
         KeyBinding::new("left", NoAction, table),
         KeyBinding::new("right", NoAction, table),
@@ -75,6 +80,13 @@ pub fn pin_name(session: &Session) -> &'static str {
     } else {
         "Pin Session"
     }
+}
+
+/// The button that agrees to a question.
+#[derive(Clone, Copy)]
+pub(crate) enum Agree {
+    Delete,
+    Replace,
 }
 
 pub(crate) struct ShownMenu {
@@ -99,6 +111,9 @@ pub struct MainWindow {
     pub(crate) table: Entity<TableState<Sessions>>,
     pub(crate) menu: Option<ShownMenu>,
     pub(crate) form: Option<(DialogId, Entity<Form>)>,
+    pub(crate) change: Option<(DialogId, Entity<Change>)>,
+    /// The last question about each session.
+    pub(crate) questions: HashMap<SessionId, DialogId>,
     /// The login window, and the code it shows.
     pub(crate) waiting: Option<(DialogId, Code)>,
     /// Has the focus while no part of the window can have it, so that keys still reach the window.
@@ -173,6 +188,8 @@ impl MainWindow {
             table,
             menu: None,
             form: None,
+            change: None,
+            questions: HashMap::new(),
             waiting: None,
             focus,
             _subscriptions: subscriptions,
@@ -193,6 +210,7 @@ impl MainWindow {
                 let old = self.snapshot.replace(snapshot);
                 self.forget_the_end(old.and_then(|s| s.login), window, cx);
                 self.follow_login(window, cx);
+                self.follow_change(window, cx);
                 return self.refresh(cx);
             }
             Event::Failed {
@@ -225,11 +243,7 @@ impl MainWindow {
                 session,
                 profile,
                 question,
-            } => {
-                let alias = now(session).map(|(alias, _)| alias);
-                let message = messages::in_use(alias, &profile, &question);
-                (message, session.number())
-            }
+            } => return self.ask_to_replace(session, &profile, question, window, cx),
             Event::LoginEnds {
                 integration: id,
                 ends_at,
@@ -255,8 +269,20 @@ impl MainWindow {
                 )
             }
             Event::NoRoles(id) => (messages::no_roles(alias(id)), id.number()),
-            // The rows show it; 006 adds a message.
-            Event::StoppedByAnother { .. } => return,
+            Event::StoppedByAnother {
+                stopped,
+                by,
+                profile,
+            } => {
+                let (Some((old, _)), Some((new, _))) = (self.session(stopped), self.session(by))
+                else {
+                    return;
+                };
+                (
+                    messages::stopped_by_another(old, new, &profile),
+                    stopped.number(),
+                )
+            }
         };
         let view = cx.weak_entity();
         messages::show(message, about, view, window, cx);
@@ -337,7 +363,7 @@ impl MainWindow {
         }
     }
 
-    fn session(&self, id: SessionId) -> Option<&(Session, State)> {
+    pub(crate) fn session(&self, id: SessionId) -> Option<&(Session, State)> {
         let sessions = &self.snapshot.as_ref()?.sessions;
         sessions.iter().find(|(session, _)| session.id() == id)
     }
@@ -345,6 +371,14 @@ impl MainWindow {
     pub(crate) fn selected_session(&self) -> Option<(&Session, State)> {
         let (session, state) = self.session(self.selected?)?;
         Some((session, *state))
+    }
+
+    /// `default` first, then by name.
+    pub(crate) fn profiles(&self) -> Vec<ProfileName> {
+        let profiles = self.snapshot.iter().flat_map(|s| &s.profiles);
+        let mut profiles: Vec<_> = profiles.cloned().collect();
+        profiles.sort_by_cached_key(|p| (!p.is_default(), p.as_str().to_lowercase(), p.clone()));
+        profiles
     }
 
     pub(crate) fn integration_of(&self, id: IntegrationId) -> Option<&(Integration, Link)> {
@@ -418,23 +452,27 @@ impl MainWindow {
                 "It stops if it is active. It cannot be brought back."
             }
         };
-        self.ask(title, text.into(), Command::DeleteSession(id), window, cx);
+        let text = move || text.into_any_element();
+        let command = Command::DeleteSession(id);
+        self.ask(title, Agree::Delete, text, command, window, cx);
     }
 
-    /// Sends the command when the person presses Delete.
+    /// Sends the command when the person agrees.
     pub(crate) fn ask(
         &mut self,
         title: SharedString,
-        text: SharedString,
+        agree: Agree,
+        content: impl Fn() -> AnyElement + 'static,
         command: Command,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> DialogId {
         let view = cx.entity();
-        let (cancel, delete) = (cx.focus_handle(), cx.focus_handle());
-        let (cancel, delete) = (cancel.tab_stop(true), delete.tab_stop(true));
+        let (cancel, yes) = (cx.focus_handle(), cx.focus_handle());
+        let (cancel, yes) = (cancel.tab_stop(true), yes.tab_stop(true));
+        let first = cancel.clone();
         self.close_menu(window, cx);
-        window.open_dialog(cx, move |dialog, _, _| {
+        let id = window.open_dialog(cx, move |dialog, _, _| {
             let confirm = {
                 let (view, command) = (view.clone(), command.clone());
                 move |cx: &mut App| view.read(cx).send(command.clone())
@@ -445,7 +483,7 @@ impl MainWindow {
                 press(cx);
                 window.close_dialog(cx);
             });
-            let focused = delete.clone();
+            let focused = yes.clone();
             dialog
                 .title(title.clone())
                 .w(px(400.))
@@ -459,9 +497,9 @@ impl MainWindow {
                     window.close_dialog(cx);
                     false
                 })
-                .child(div().text_color(color(theme::MUTED)).child(text.clone()))
-                .footer(
-                    div()
+                .child(div().text_color(color(theme::MUTED)).child(content()))
+                .footer(match agree {
+                    Agree::Delete => div()
                         .flex()
                         .justify_end()
                         .gap(px(8.))
@@ -473,10 +511,26 @@ impl MainWindow {
                         .child(
                             button("delete-it", "Delete", None, true, press)
                                 .test_support()
-                                .track_focus(&delete),
+                                .track_focus(&yes),
                         ),
-                )
+                    Agree::Replace => div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            button("replace-it", "Replace", None, true, press)
+                                .test_support()
+                                .track_focus(&yes),
+                        )
+                        .child(
+                            quiet_button("cancel", "Cancel", close)
+                                .test_support()
+                                .track_focus(&cancel),
+                        ),
+                })
         });
+        // `Enter` by accident agrees to nothing.
+        window.focus(&first, cx);
+        id
     }
 
     pub(crate) fn show(&mut self, section: Section, cx: &mut Context<Self>) {

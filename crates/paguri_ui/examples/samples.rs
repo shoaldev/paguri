@@ -1,6 +1,5 @@
-//! For developers: the window with made-up sessions and a made-up AWS (004 and 005,
-//! quickstart.md). Everything it writes,
-//! also its AWS files, is in `target/paguri-samples`. Cargo never puts an example into the program.
+//! For developers: the window with made-up sessions and a made-up AWS (004 to 006,
+//! quickstart.md). Everything it writes, also its AWS files, is in `target/paguri-samples`. Cargo never puts an example into the program.
 
 use std::collections::{BTreeSet, HashMap};
 use std::error::Error;
@@ -27,6 +26,12 @@ const USAGE: &str = "samples [how many, else the ten of the design]";
 const REFUSED: &str = "Data Platform";
 /// A login, as if the person had allowed it in the browser.
 const ALLOWED_AFTER: Duration = Duration::from_secs(5);
+/// Not written by Paguri, so it asks before it replaces this.
+const SOMEBODY_ELSES: &str = "\
+[billing-audit]
+aws_access_key_id = made-up-long-term-key
+aws_secret_access_key = made-up-long-term-secret
+";
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// Alias, role, profile, region, as in `../paguri-design/exports/Main.png`.
@@ -79,6 +84,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     for old in ["workspace.json", ".aws/credentials", ".aws/config"] {
         let _ = fs::remove_file(folder.join(old));
     }
+    fs::create_dir_all(folder.join(".aws"))?;
+    fs::write(folder.join(".aws/credentials"), SOMEBODY_ELSES)?;
     Store::open(&folder)?.change(|workspace| fill(workspace, count))?;
     let sso = Sso::new(Memory::default(), |region| {
         let started = Arc::new(Mutex::new(SystemTime::now()));

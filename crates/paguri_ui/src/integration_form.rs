@@ -2,24 +2,22 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::select::{SearchableVec, Select, SelectState};
-use gpui_kit::component::{IndexPath, WindowExt as _};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled, Subscription, WeakEntity,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity,
     Window, div, px,
 };
-use paguri_core::integration::{Integration, REGIONS, check_alias, clean_start_url};
+use paguri_core::integration::{Integration, check_alias, clean_start_url};
 use paguri_service::{Code, Command, Error, Kind};
 
 use crate::assets::Icon;
+use crate::fields::{Regions, field, fixed, input, region_list, regions};
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{button, on_click, quiet_button, turning};
 use crate::window::MainWindow;
-
-const LABELS: f32 = 114.;
 
 pub struct Form {
     view: WeakEntity<MainWindow>,
@@ -27,7 +25,7 @@ pub struct Form {
     editing: Option<Integration>,
     pub(crate) alias: Entity<InputState>,
     url: Entity<InputState>,
-    region: Entity<SelectState<SearchableVec<SharedString>>>,
+    region: Entity<Regions>,
     pub(crate) wrong_alias: Option<SharedString>,
     pub(crate) wrong_url: Option<SharedString>,
     pub(crate) problem: Option<SharedString>,
@@ -50,22 +48,13 @@ impl Form {
             Some(i) => (i.alias.clone(), i.start_url.clone(), i.region.as_str()),
             None => (String::new(), String::new(), default_region),
         };
-        let mut regions: Vec<_> = REGIONS.map(SharedString::from).into();
-        // Written by hand into the workspace.
-        if !REGIONS.contains(&region) {
-            regions.push(region.to_owned().into());
-        }
-        let row = regions.iter().position(|r| *r == region);
-        let row = row.map(|row| IndexPath::default().row(row));
         let alias = cx.new(|cx| InputState::new(window, cx).default_value(alias));
         let url = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(url)
                 .placeholder("https://example.awsapps.com/start")
         });
-        let region = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(regions), row, window, cx).searchable(true)
-        });
+        let region = regions(region, window, cx);
         let changes = [
             cx.subscribe(&alias, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -146,62 +135,9 @@ impl Form {
     }
 }
 
-fn field(
-    label: &'static str,
-    input: impl IntoElement,
-    wrong: Option<&SharedString>,
-    hint: Option<&'static str>,
-) -> impl IntoElement {
-    let (text, below) = match wrong {
-        Some(wrong) => (theme::RED, Some(wrong.clone())),
-        None => (theme::MUTED, hint.map(SharedString::from)),
-    };
-    div()
-        .flex()
-        .gap(px(14.))
-        .mb(px(12.))
-        .child(
-            div()
-                .w(px(LABELS))
-                .h(px(30.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_end()
-                .text_px(12.5)
-                .font_medium()
-                .text_color(color(theme::BRIGHT))
-                .child(label),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(input)
-                .children(below.map(|below| {
-                    div()
-                        .mt(px(6.))
-                        .text_px(12.)
-                        .line_height(px(17.))
-                        .text_color(color(text))
-                        .child(below)
-                })),
-        )
-}
-
 impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let fixed = self.busy || self.editing.is_some();
-        let input = |state, label: &'static str, wrong: bool, disabled: bool| {
-            // The method `h` of an input is only for one with several lines.
-            Styled::h(Input::new(state), px(30.))
-                .aria_label(label)
-                .text_px(13.)
-                .bg(color(theme::SUNKEN))
-                .text_color(color(theme::BRIGHT))
-                .disabled(disabled)
-                .when(wrong, |i| i.border_color(color(theme::RED)))
-        };
+        let locked = self.busy || self.editing.is_some();
         let form = cx.entity();
         let submit = on_click(move |window, cx| form.update(cx, |f, cx| f.submit(window, cx)));
         let view = self.view.clone();
@@ -213,39 +149,25 @@ impl Render for Form {
             (None, true) => "Checking the address",
             (None, false) => "Add integration",
         };
-        let kind = div()
-            .h(px(30.))
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(color(theme::BORDER_STRONG))
-            .bg(color(theme::SUNKEN))
-            .text_color(color(theme::BRIGHT))
-            .opacity(theme::DISABLED)
-            .child("AWS Single Sign-On");
-        let region = Select::new(&self.region)
-            .accessibility_label("Aws Region")
-            .h(px(30.))
-            .bg(color(theme::SUNKEN))
-            .font_family(theme::MONO)
-            .disabled(fixed);
-        let alias = input(&self.alias, "Alias", self.wrong_alias.is_some(), self.busy);
-        let url = input(&self.url, "Portal Url", self.wrong_url.is_some(), fixed);
+        let alias = input(&self.alias, "Alias", self.wrong_alias.is_some()).disabled(self.busy);
+        let url = input(&self.url, "Portal Url", self.wrong_url.is_some()).disabled(locked);
         let url = url.font_family(theme::MONO).text_px(12.);
         div()
             .id("integration-form")
             .mt(px(12.))
             .flex()
             .flex_col()
-            .child(field("Integration type", kind, None, None))
+            .child(field(
+                "Integration type",
+                fixed("AWS Single Sign-On"),
+                None,
+                None,
+            ))
             .child(field("Alias *", alias, self.wrong_alias.as_ref(), None))
             .child(field("Portal Url *", url, self.wrong_url.as_ref(), None))
             .child(field(
                 "Aws Region",
-                // It would take all the height there is.
-                div().h(px(30.)).child(region),
+                region_list(&self.region, "Aws Region", locked),
                 None,
                 Some("Where SSO is set up, not where you work."),
             ))

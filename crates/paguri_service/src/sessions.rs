@@ -164,6 +164,13 @@ impl Runner {
                 let restart = if moved { vec![id] } else { Vec::new() };
                 self.change_and_restart(restart, |w| w.change_session(new));
             }
+            Command::UseProfile { session, profile } => {
+                let old = self.store.workspace().session(session);
+                if old.is_some_and(|o| o.profile == profile) {
+                    return;
+                }
+                self.change_and_restart(vec![session], |w| w.use_profile(session, profile));
+            }
             Command::DeleteSession(id) => {
                 self.stop(id);
                 self.change(|w| w.delete_session(id));
@@ -176,6 +183,9 @@ impl Runner {
             Command::DeleteProfile(name) => {
                 let sessions = self.sessions_of(&name);
                 self.change_and_restart(sessions, |w| w.delete_profile(&name));
+            }
+            Command::SetDefaultRegion(region) => {
+                self.change(|w| w.set_default_region(region));
             }
             Command::Start { session, agreement } => self.start(session, agreement),
             Command::Stop(session) => self.stop(session),

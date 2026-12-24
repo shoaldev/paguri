@@ -67,6 +67,11 @@ pub enum Command {
         region: String,
     },
     ChangeSession(Session),
+    /// Adds the profile if there is none with this name.
+    UseProfile {
+        session: SessionId,
+        profile: ProfileName,
+    },
     DeleteSession(SessionId),
     AddProfile(ProfileName),
     RenameProfile {
@@ -74,6 +79,8 @@ pub enum Command {
         to: ProfileName,
     },
     DeleteProfile(ProfileName),
+    /// For sessions that are added later.
+    SetDefaultRegion(String),
     Start {
         session: SessionId,
         /// From the question that was answered with yes.

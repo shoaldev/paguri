@@ -17,6 +17,10 @@
 - Q: Which method is the default? → A: `credential-file-method`, chosen by the user on 2026-12-23: every tool that reads the AWS files works with it.
 - Q: What do new sessions from an integration get? → A: `default`, as in Leapp.
 
+### Session 2026-12-24
+
+- Q: Is the length of a web console session set here? → A: no, with 010, which opens the console: until then it would have no effect. Decided by the user.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Use my team’s name (Priority: P1)
@@ -91,7 +95,7 @@ A person who comes from another tool lets Paguri take over a name.
 - **FR-001**: Change, Named Profile MUST offer the existing names and a new one.
 - **FR-002**: Options MUST have the tabs General and Profiles of the design.
 - **FR-003**: Profiles MUST list each name with its number of sessions, and allow adding, renaming and deleting, except for `default`.
-- **FR-004**: General MUST hold the default region, the way credentials are generated, the length of a web console session and the color theme. An option that a later spec adds is not shown until then.
+- **FR-004**: General MUST hold the default region, the way credentials are generated and the color theme. An option that a later spec adds, such as the length of a web console session (010), is not shown until then.
 - **FR-005**: The Replace question MUST name the file and where the copy is kept.
 - **FR-006**: Starting a session that stops another MUST show a message that names both and the profile.
 - **FR-007**: Change, Region MUST work in the same way as the profile.
@@ -110,3 +114,4 @@ A person who comes from another tool lets Paguri take over a name.
 ## Out of Scope
 
 - `credential-process-method` (009).
+- The length of a web console session (010).
