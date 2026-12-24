@@ -1,7 +1,10 @@
 //! Secrets in the keychain of the system. Every call blocks, and may ask the person to unlock it.
 
+use std::sync::Arc;
+
 use keyring::v1::{Entry, Error as Failure};
 use secrecy::{ExposeSecret, SecretString};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::Error;
 
@@ -16,6 +19,44 @@ pub trait Keychain: Send + Sync {
     fn write(&self, name: &str, value: &SecretString) -> Result<(), Error>;
     /// Fine if there is nothing.
     fn delete(&self, name: &str) -> Result<(), Error>;
+}
+
+/// Held until the keychain has written, also when the one who asked has given up: a sign-out that
+/// comes after must find what it has to remove.
+pub(crate) type Turn = Arc<OwnedMutexGuard<()>>;
+
+/// The keychain for those who may not wait on their own thread. Clones share it.
+#[derive(Clone)]
+pub(crate) struct Vault {
+    keychain: Arc<dyn Keychain>,
+    turn: Arc<Mutex<()>>,
+}
+
+impl Vault {
+    pub(crate) fn new(keychain: impl Keychain + 'static) -> Self {
+        Self {
+            keychain: Arc::new(keychain),
+            turn: Arc::default(),
+        }
+    }
+
+    pub(crate) async fn turn(&self) -> Turn {
+        Arc::new(self.turn.clone().lock_owned().await)
+    }
+
+    /// On a thread that may wait. `turn` is held until it is done: `()` if nobody has to wait.
+    pub(crate) async fn with<T: Send + 'static>(
+        &self,
+        turn: impl Send + 'static,
+        work: impl FnOnce(&dyn Keychain) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        let keychain = self.keychain.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            work(&*keychain)
+        });
+        done.await.unwrap_or(Err(Error::KeychainUnavailable))
+    }
 }
 
 /// macOS Keychain, Windows Credential Manager or the Secret Service.

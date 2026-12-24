@@ -7,7 +7,7 @@ use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use paguri_core::integration::REGIONS;
@@ -42,6 +42,8 @@ pub fn field(
                 .flex()
                 .items_center()
                 .justify_end()
+                .text_right()
+                .line_height(px(15.))
                 .text_px(12.5)
                 .font_medium()
                 .text_color(color(theme::BRIGHT))
@@ -74,6 +76,59 @@ pub fn input(state: &Entity<InputState>, name: &'static str, wrong: bool) -> Inp
 pub fn name_input(state: &Entity<InputState>, name: &'static str, wrong: bool, cx: &App) -> Input {
     let typed = !state.read(cx).value().is_empty();
     input(state, name, wrong).when(typed, |i| i.font_family(theme::MONO))
+}
+
+/// A line of a list that stands for something else than its text.
+#[derive(Clone)]
+pub struct Named<T> {
+    pub title: SharedString,
+    pub value: T,
+}
+
+impl<T: Clone + PartialEq> SearchableListItem for Named<T> {
+    type Value = T;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &T {
+        &self.value
+    }
+}
+
+pub type Names<T> = SelectState<SearchableVec<Named<T>>>;
+
+/// A list with this one chosen.
+pub fn names<T: Clone + PartialEq + 'static>(
+    all: Vec<Named<T>>,
+    chosen: Option<&T>,
+    searchable: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Names<T>> {
+    let row = all.iter().position(|n| Some(&n.value) == chosen);
+    let row = row.map(|row| IndexPath::default().row(row));
+    let all = SearchableVec::new(all);
+    cx.new(|cx| SelectState::new(all, row, window, cx).searchable(searchable))
+}
+
+/// `nothing`: said when there is nothing to choose from.
+pub fn name_list<T: Clone + PartialEq + 'static>(
+    state: &Entity<Names<T>>,
+    name: &'static str,
+    nothing: &'static str,
+    wrong: bool,
+) -> impl IntoElement {
+    let list = Select::new(state)
+        .accessibility_label(name)
+        .placeholder(nothing)
+        .h(px(30.))
+        .text_px(13.)
+        .bg(color(theme::SUNKEN))
+        .when(wrong, |s| s.border_color(color(theme::RED)));
+    // It would take all the height there is.
+    div().h(px(30.)).child(list)
 }
 
 /// Looks like a field, but there is only this one value.
@@ -181,6 +236,11 @@ pub struct Pick {
     _changes: [Subscription; 2],
 }
 
+/// Something else was typed or chosen.
+pub struct Changed;
+
+impl EventEmitter<Changed> for Pick {}
+
 impl Pick {
     pub fn profile(
         label: &'static str,
@@ -232,6 +292,7 @@ impl Pick {
         let on_change = cx.subscribe(&typed, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.wrong = None;
+                cx.emit(Changed);
                 cx.notify();
             }
         });
@@ -262,6 +323,7 @@ impl Pick {
             self.is_new = true;
             self.typed.update(cx, |typed, cx| typed.focus(window, cx));
         }
+        cx.emit(Changed);
         cx.notify();
     }
 

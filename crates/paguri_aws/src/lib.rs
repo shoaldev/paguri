@@ -1,5 +1,6 @@
 //! Calls to AWS. Its library stays in here: what goes in and comes out are our own types.
 
+mod iam;
 mod portal;
 mod saml;
 mod sign_in;
@@ -13,6 +14,7 @@ use aws_sdk_sso::config::timeout::TimeoutConfig;
 use aws_sdk_sso::config::{AppName, BehaviorVersion, Region, SharedHttpClient};
 use aws_sdk_sso::error::{ProvideErrorMetadata, SdkError};
 
+pub use iam::MfaCode;
 pub use saml::LoginResponse;
 pub use sign_in::{Code, SignIn};
 
@@ -47,6 +49,12 @@ pub enum Error {
     LoginTooOld,
     #[error("This region is not switched on for the account. Choose another region")]
     RegionOff,
+    #[error("The MFA code is not valid. Wait for the next one")]
+    WrongCode,
+    #[error("AWS does not accept the access keys. Check them, and the clock of this computer")]
+    KeysRefused,
+    #[error("The trust policy of the role must allow it")]
+    RoleRefused,
     #[error("{0}")]
     WrongInput(&'static str),
     /// Only the name of the error.
@@ -121,7 +129,8 @@ fn oidc(region: &str, http: Option<SharedHttpClient>) -> aws_sdk_ssooidc::Client
     aws_sdk_ssooidc::Client::from_conf(config.build())
 }
 
-/// Without credentials: the one call that is made needs none.
+/// Without credentials: a login on the page of a company needs none, and the other calls are given
+/// theirs one by one.
 fn sts(region: &str, http: Option<SharedHttpClient>) -> aws_sdk_sts::Client {
     let mut config = aws_sdk_sts::Config::builder()
         .behavior_version(BehaviorVersion::latest())

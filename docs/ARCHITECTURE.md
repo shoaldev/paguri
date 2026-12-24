@@ -48,7 +48,7 @@ milestone that first uses it.
 | Fonts | Inter, JetBrains Mono | In the program (`crates/paguri_ui/assets`), under the SIL OFL 1.1 |
 | Tray | `tray-icon` 0.29, no default features, `ksni` | The default on Linux needs GTK and libappindicator. It does not tell when nothing shows the icon: on Linux ask D-Bus, with the `zbus` 5 of `ksni` |
 | Keychain | `keyring` 4.2 | macOS Keychain, Windows Credential Manager, Secret Service. Use `set_secret`: `set_password` takes twice the room on Windows |
-| AWS | `aws-sdk-ssooidc` 1.128, `aws-sdk-sso` 1.126, `aws-sdk-sts` 1.135 | Need Rust 1.94.1. Without `aws-config`: nothing is read from the person's AWS files or variables. `aws-sdk-sts` comes with 012 |
+| AWS | `aws-sdk-ssooidc` 1.128, `aws-sdk-sso` 1.126, `aws-sdk-sts` 1.135 | Need Rust 1.94.1. Without `aws-config`: nothing is read from the person's AWS files or variables. `aws-sdk-sts` comes with 012, for the response of a SAML login; 007 also uses it for `GetSessionToken` and `AssumeRole`, with the credentials given to the one request |
 | Tests against AWS | `aws-smithy-runtime-api` 1, `aws-smithy-types` 1 | Only for the stand-in for AWS in `paguri_aws`, behind the Cargo feature `stand-in` |
 | Async | `tokio` 1 | Only in `paguri_aws` and `paguri_service` |
 | Local socket | `interprocess` 2.4 | Unix socket; named pipe on Windows |
@@ -70,7 +70,7 @@ comments, order and line endings of what the user wrote.
 | SSO tokens and the OIDC client registration | Keychain, per integration |
 | Long-term access keys of an IAM User | Keychain, per session |
 | The login on the page of a company (SAML) | A browser profile for each login address, `saml/<number>` beside `workspace.json`, kept by the browser; never read by Paguri. Logging out deletes it |
-| Keys obtained with an MFA code | Keychain, so the code is not asked for at each start |
+| Keys obtained with an MFA code | Keychain, in the entry of the access keys, so the code is not asked for at each start |
 | Keys of an active session | Memory, and the AWS credentials file with `credential-file-method` |
 | Sessions, integrations (without whether the person is signed in: the keychain knows; with the profile, region and pin of each session that a logout removed), login addresses and whether a login worked last, profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder; no secrets |
 | Size and place of the window, and whether the sidebar is shown | `window.json` in the same folder, written by the window |
@@ -94,13 +94,13 @@ log in that way (decided 2026-12-24), but 003, 005 and 006 were built by then; i
 | [`005-integrations`](../specs/005-integrations/spec.md) | AWS Single Sign-On in the app | M | 003, 004 |
 | [`006-named-profiles`](../specs/006-named-profiles/spec.md) | Profiles and Options | M | 004, 005 |
 | [`012-iam-role-federated`](../specs/012-iam-role-federated/spec.md) | SAML login on the page of a company; add and edit such sessions. **First version for daily use** | L | 002, 004 |
-| [`008-tray-background`](../specs/008-tray-background/spec.md) | Tray, notifications, sleep and quit | M | 001, 012 |
 | [`007-chained-iam-sessions`](../specs/007-chained-iam-sessions/spec.md) | IAM Role Chained, IAM User, MFA | L | 005, 012 |
+| [`008-tray-background`](../specs/008-tray-background/spec.md) | Tray, notifications, sleep and quit | M | 001, 012 |
 | [`010-session-tools`](../specs/010-session-tools/spec.md) | Web console, Copy, filters, segments, columns | M | 006 |
 | [`009-credential-process`](../specs/009-credential-process/spec.md) | The second way to hand out keys | M | 006 |
 | [`011-release`](../specs/011-release/spec.md) | Security review, installers | L | all |
 
-Built so far: 001 to 006.
+Built so far: 001 to 007 and 012.
 
 ## Test account
 

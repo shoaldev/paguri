@@ -8,6 +8,7 @@ mod fields;
 mod integration_form;
 mod login_window;
 mod messages;
+mod mfa_code;
 mod notifications;
 mod options;
 mod session_form;

@@ -58,6 +58,7 @@ fn config(folder: &Path, during: Damage) -> Config {
         }),
         sso: common::Aws::new(0, false).sso(),
         saml: common::saml(),
+        iam: common::iam(),
         now: Arc::new(SystemTime::now),
     }
 }
@@ -115,7 +116,7 @@ async fn add(commands: &Commands, events: &mut mpsc::UnboundedReceiver<Event>) -
     commands.send(Command::AddProfile(profile.clone()));
     commands.send(Command::AddSession {
         alias: "Example Corp".into(),
-        kind: SessionKind::IamUser,
+        kind: SessionKind::IamUser { mfa_device: None },
         profile,
         region: "eu-west-1".into(),
     });

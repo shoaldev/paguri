@@ -1,4 +1,4 @@
-//! The user stories of 004 to 006 and 012 in a window without a display, with a real service, an AWS that the
+//! The user stories of 004 to 007 and 012 in a window without a display, with a real service, an AWS that the
 //! test answers for, and everything on disk in a temporary folder.
 
 // The stand-in for AWS is that of the service's own tests.
@@ -18,15 +18,15 @@ use gpui_kit::{
 };
 use paguri_core::aws_files::Paths;
 use paguri_core::integration::IntegrationId;
-use paguri_core::keys::Keys;
+use paguri_core::keys::{AccessKeys, Keys};
 use paguri_core::layout::Layout;
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{Federated, Session, SessionKind, State};
+use paguri_core::session::{Access, Assumer, Draft, Session, SessionId, SessionKind, State};
 use paguri_core::workspace::Store;
 use paguri_service::{Command, Commands, Config, Error, prepare};
 use tokio::sync::{mpsc, oneshot};
 
-use common::{Aws, Company, HOUR, PAGE as COMPANY_PAGE, Person, role};
+use common::{Aws, Company, HOUR, PAGE as COMPANY_PAGE, Person, Sts, role};
 
 use crate::integration_form::Form;
 use crate::theme;
@@ -54,6 +54,7 @@ struct Harness<'a> {
     folder: tempfile::TempDir,
     aws: Aws,
     company: Company,
+    sts: Sts,
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -74,7 +75,7 @@ fn workspace(folder: &std::path::Path, samples: &[Sample]) {
                 w.add_profile(profile.clone())?;
             }
             let kind = match *role {
-                "" => SessionKind::IamUser,
+                "" => SessionKind::IamUser { mfa_device: None },
                 role => SessionKind::SingleSignOn {
                     integration: company,
                     account_id: "111122223333".into(),
@@ -121,6 +122,8 @@ impl<'a> Harness<'a> {
         let data = folder.path().join("paguri");
         let company = Company::new(&aws);
         let saml = company.saml(&data);
+        let sts = Sts::new(&aws);
+        let iam = sts.iam();
         let others: paguri_service::Source = Arc::new(move |_, session| {
             let (reply, answer) = oneshot::channel();
             asked.send((session, reply)).unwrap();
@@ -129,9 +132,10 @@ impl<'a> Harness<'a> {
         let config = Config {
             folder: data.clone(),
             paths: Paths::new(None, None, folder.path()),
-            source: saml.source(others),
+            source: iam.source(saml.source(others)),
             sso: aws.sso(),
             saml,
+            iam,
             now: Arc::new(move || clock.now()),
         };
         let (commands, runner) = prepare(config).unwrap();
@@ -146,6 +150,7 @@ impl<'a> Harness<'a> {
             folder,
             aws,
             company,
+            sts,
         };
         harness.settle();
         harness
@@ -509,7 +514,7 @@ fn pins(cx: &mut TestAppContext) {
 
     for _ in 0..2 {
         app.act(|w, cx| w.right_click(("row", 0usize), cx));
-        app.press("down down down enter");
+        app.press("down down down down enter");
     }
     assert!(app.rows().is_empty());
     assert!(app.has("No pinned sessions. Pin one from its menu."));
@@ -562,22 +567,22 @@ fn everything_by_keyboard(cx: &mut TestAppContext) {
     app.press("enter");
     assert_eq!(app.state("Admin"), State::Inactive);
 
-    // The third entry of the menu pins.
+    // Start, Change, Create Chained Session, Pin, Delete.
     for key in ["shift-f10", "menu"] {
-        app.press(&format!("{key} down down down enter"));
+        app.press(&format!("{key} down down down down enter"));
         assert!(app.table_has_focus());
     }
     let pinned = |app: &mut Harness| app.act(|w, _| w.find_all_by_label("Unpin Session").len());
     assert_eq!(pinned(&mut app), 0, "pinned and unpinned");
 
     // `Enter` on the question is Cancel until Tab went to Delete.
-    app.press("shift-f10 down down down down enter");
+    app.press("shift-f10 down down down down down enter");
     assert!(app.has("Delete Shop?"));
     app.press("enter");
     app.later(Duration::from_secs(1));
     assert_eq!(app.rows().len(), 2);
     assert!(app.table_has_focus());
-    app.press("shift-f10 down down down down enter tab enter");
+    app.press("shift-f10 down down down down down enter tab enter");
     app.later(Duration::from_secs(1));
     assert_eq!(app.rows(), ["Shop ReadOnly"]);
 
@@ -1324,14 +1329,16 @@ fn deleting_a_profile_asks_first(cx: &mut TestAppContext) {
 const ROLE: &str = "arn:aws:iam::111122223333:role/Developer";
 const PROVIDER: &str = "arn:aws:iam::111122223333:saml-provider/Example";
 
-fn federated(alias: &str, role: &str) -> Federated {
-    Federated {
+fn federated(alias: &str, role: &str) -> Draft {
+    Draft {
         alias: alias.into(),
         profile: ProfileName::new(role.to_lowercase()).unwrap(),
         region: "eu-west-1".into(),
-        url: COMPANY_PAGE.into(),
-        role_arn: common::role(role).role_arn,
-        provider_arn: PROVIDER.into(),
+        access: Access::Federated {
+            url: COMPANY_PAGE.into(),
+            role_arn: common::role(role).role_arn,
+            provider_arn: PROVIDER.into(),
+        },
     }
 }
 
@@ -1342,7 +1349,10 @@ impl Harness<'_> {
     }
 
     fn add_federated(&mut self, alias: &str, role: &str) {
-        self.send(Command::AddFederated(federated(alias, role)));
+        self.send(Command::CreateSession {
+            draft: federated(alias, role),
+            keys: None,
+        });
     }
 
     /// Of the only session with this role.
@@ -1469,9 +1479,9 @@ fn edits_a_federated_session(cx: &mut TestAppContext) {
     assert_eq!(session.alias, "Renamed");
     assert_eq!(session.region, "eu-west-1");
 
-    // Start, Change, Pin, Edit.
-    app.press("shift-f10 down down down down enter");
-    assert!(app.has("Edit session"));
+    // Start, Change, Create Chained Session, Pin, Edit.
+    app.press("shift-f10 down down down down down enter");
+    assert!(app.dialog());
     app.press("tab enter");
     assert!(!app.dialog(), "nothing was changed");
     for leave in ["escape", "tab tab tab tab tab tab tab enter"] {
@@ -1732,4 +1742,533 @@ fn logs_out_of_an_address(cx: &mut TestAppContext) {
     app.click(&log_out);
     assert!(!app.has("Log out of this address?"));
     assert_eq!(app.company.page().forgotten, 2);
+}
+
+// 007: IAM users and chained sessions.
+
+const DEVICE: &str = "arn:aws:iam::111122223333:mfa/ada";
+const KEY_ID: &str = "AKIAHIDDENEXAMPLE";
+const SECRET: &str = "HIDDEN-secret";
+const SECOND: Duration = Duration::from_secs(1);
+
+impl Harness<'_> {
+    fn add_user(&mut self, alias: &str, device: &str, region: &str) {
+        self.send(Command::CreateSession {
+            draft: Draft {
+                alias: alias.into(),
+                profile: ProfileName::new(alias.to_lowercase()).unwrap(),
+                region: region.into(),
+                access: Access::User {
+                    mfa_device: device.into(),
+                },
+            },
+            keys: Some(AccessKeys::new(KEY_ID, SECRET).unwrap()),
+        });
+    }
+
+    fn add_chained(&mut self, alias: &str, assumer: &Session) {
+        self.send(Command::CreateSession {
+            draft: Draft {
+                alias: alias.into(),
+                profile: ProfileName::new(alias.to_lowercase()).unwrap(),
+                region: "eu-west-1".into(),
+                access: Access::Chained {
+                    assumer: Assumer::of(assumer).unwrap(),
+                    role_arn: format!("arn:aws:iam::444455556666:role/{alias}Role"),
+                    role_session_name: String::new(),
+                },
+            },
+            keys: None,
+        });
+    }
+
+    fn named(&mut self, alias: &str) -> (Session, State) {
+        self.view.read_with(self.cx, |v, _| {
+            let mut sessions = v.snapshot.as_ref().unwrap().sessions.iter();
+            sessions
+                .find(|(s, _)| s.alias == alias)
+                .expect(alias)
+                .clone()
+        })
+    }
+
+    fn select(&mut self, alias: &str) {
+        let row = self.view.read_with(self.cx, |v, cx| {
+            let rows = &v.table.read(cx).delegate().rows;
+            rows.iter()
+                .position(|(s, _)| s.alias == alias)
+                .expect(alias)
+        });
+        self.act(|w, cx| w.click(("row", row), cx));
+    }
+
+    fn start_named(&mut self, alias: &str) -> SessionId {
+        let session = self.named(alias).0.id();
+        self.send(Command::Start {
+            session,
+            agreement: None,
+        });
+        session
+    }
+
+    /// Opens Edit from the bar.
+    fn edit(&mut self, alias: &str) {
+        self.closed();
+        self.select(alias);
+        self.act(|w, cx| w.within("action-bar").click("edit", cx));
+    }
+
+    /// `steps`: from the one that is chosen.
+    fn access_method(&mut self, steps: &str) {
+        self.click("Access method");
+        self.press(&format!("{steps} enter"));
+    }
+
+    fn fill(&mut self, line: &str, text: &str) {
+        self.click(line);
+        self.press("secondary-a");
+        self.type_text(text);
+    }
+
+    fn said(&mut self) -> Vec<String> {
+        self.view.read_with(self.cx, |v, cx| {
+            let (_, form) = v.session_form.as_ref().expect("the form");
+            form.read(cx)
+                .said()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        })
+    }
+
+    fn assumer(&mut self) -> Option<Assumer> {
+        self.view.read_with(self.cx, |v, cx| {
+            let (_, form) = v.session_form.as_ref().expect("the form");
+            form.read(cx).assumer(cx)
+        })
+    }
+
+    fn focused_code(&mut self) -> bool {
+        self.type_text("1");
+        let typed = self.code() == "1";
+        self.press("backspace");
+        typed
+    }
+
+    fn code(&mut self) -> String {
+        self.view.read_with(self.cx, |v, cx| {
+            let (_, dialog) = v.mfa_code.as_ref().expect("the dialog");
+            dialog.read(cx).typed(cx).to_string()
+        })
+    }
+
+    fn asks_for_code(&mut self) -> bool {
+        self.closed();
+        self.there("mfa-code")
+    }
+}
+
+#[gpui_kit::test]
+fn the_access_method_changes_the_form(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Add Session");
+    app.fill("Session Alias", "Mine");
+    let federated = ["SAML 2.0 Url", "Identity Provider"];
+    let chained = ["Role Session Name", "Assumer Session"];
+    let user = ["Mfa Device", "Access Key ID", "Secret Access Key"];
+    let shows = |app: &mut Harness, method: usize| {
+        for (n, lines) in [&user[..], &chained, &federated].into_iter().enumerate() {
+            for line in lines {
+                assert_eq!(app.has(line), n == method, "{method}: {line}");
+            }
+        }
+        assert!(app.has("Named profile") && app.has("Region"));
+    };
+    shows(&mut app, 2);
+    app.click("Create Session");
+    assert_eq!(app.said().len(), 2);
+    // By keyboard, from the alias over the profile.
+    app.click("Session Alias");
+    app.press("shift-tab shift-tab enter up up enter");
+    shows(&mut app, 0);
+    assert!(app.said().is_empty(), "what was said was about other lines");
+    app.press("enter down enter");
+    shows(&mut app, 1);
+    app.access_method("down");
+    shows(&mut app, 2);
+    app.access_method("up up");
+    app.fill("Access Key ID", KEY_ID);
+    app.fill("Secret Access Key", SECRET);
+    app.click("Create Session");
+    assert!(!app.dialog());
+    assert_eq!(app.named("Mine").1, State::Inactive, "the alias stayed");
+}
+
+#[gpui_kit::test]
+fn adds_and_edits_an_iam_user(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Add Session");
+    app.access_method("up up");
+    app.fill("Session Alias", "Robot");
+    app.fill("Mfa Device", "no");
+    app.fill("Access Key ID", "ASIAHIDDENEXAMPLE");
+    app.press("enter");
+    let expected = [
+        "Mfa Device is not valid.",
+        "This key is a temporary one. Use a key that begins with AKIA.",
+        "Secret Access Key is not valid.",
+    ];
+    assert_eq!(app.said(), expected);
+    app.press("secondary-a");
+    app.type_text(DEVICE);
+    assert_eq!(app.said(), expected[1..], "the first of them has the focus");
+    app.press("tab secondary-a");
+    app.type_text(&format!(" {KEY_ID} "));
+    app.press("tab");
+    app.type_text(SECRET);
+    app.press("secondary-a secondary-c");
+    assert!(app.cx.read_from_clipboard().is_none());
+    app.press("secondary-x");
+    assert!(app.cx.read_from_clipboard().is_none());
+
+    // The keychain refuses: what was typed stays.
+    let entries = app.aws.keychain.lock();
+    app.press("enter");
+    app.wait(SECOND);
+    let problem = app.view.read_with(app.cx, |v, cx| {
+        let (_, form) = v.session_form.as_ref().expect("it stays");
+        form.read(cx).problem()
+    });
+    assert!(problem.unwrap().contains("keychain"));
+    assert_eq!(app.rows().len(), 4);
+    app.aws.keychain.unlock(entries);
+    app.press("enter");
+    assert!(!app.dialog());
+    assert_eq!(app.aws.keychain.len(), 1);
+    let device = Some(DEVICE.to_owned());
+    assert_eq!(
+        app.named("Robot").0.kind,
+        SessionKind::IamUser { mfa_device: device }
+    );
+
+    app.edit("Robot");
+    app.fill("Session Alias", "Robot 2");
+    app.fill("Access Key ID", KEY_ID);
+    app.press("enter");
+    assert_eq!(app.said(), ["Secret Access Key is not valid."]);
+    app.fill("Access Key ID", "");
+    app.press("backspace enter");
+    assert!(!app.dialog(), "the kept ones stay: {:?}", app.said());
+    app.named("Robot 2");
+}
+
+#[gpui_kit::test]
+fn asks_for_the_code_of_a_user(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_user("Robot", DEVICE, "eu-west-1");
+    app.start_named("Robot");
+    assert!(app.asks_for_code());
+    app.type_text("a");
+    app.type_text("12");
+    app.press("enter");
+    assert_eq!(app.code(), "12", "digits only");
+    for digit in ["3", "4", "5", "6", "7"] {
+        app.type_text(digit);
+    }
+    assert_eq!(app.code(), "123456");
+    for (n, advice) in [(1, false), (2, true)] {
+        app.press("enter");
+        app.wait(SECOND);
+        assert_eq!(app.sts.asked_for("TokenCode"), n);
+        assert_eq!(app.code(), "");
+        assert!(app.focused_code());
+        let once = "MFA code is not valid. Wait for the next one.";
+        assert_eq!(app.has(once), !advice);
+        assert_eq!(
+            app.has(&format!("{once} Check the Mfa Device of the session.")),
+            advice
+        );
+        app.type_text("654321");
+    }
+    app.press("escape");
+    assert!(!app.asks_for_code());
+    assert_eq!(app.named("Robot").1, State::Inactive);
+
+    app.start_named("Robot");
+    app.sts.state().code = Some("111111");
+    app.type_text("111111");
+    app.click("Confirm");
+    app.wait(SECOND);
+    assert!(!app.asks_for_code());
+    assert_eq!(app.named("Robot").1, State::Active);
+    assert_eq!(app.messages(), 0);
+
+    // Cancel by keyboard: from the field over Confirm.
+    app.add_user("Other", DEVICE, "eu-west-1");
+    app.start_named("Other");
+    app.type_text("222222");
+    app.press("tab tab enter");
+    assert!(!app.asks_for_code());
+    assert_eq!(app.named("Other").1, State::Inactive);
+}
+
+#[gpui_kit::test]
+fn says_that_a_new_code_is_needed(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_user("Robot", DEVICE, "eu-west-1");
+    let id = app.start_named("Robot");
+    app.sts.state().code = Some("111111");
+    app.type_text("111111");
+    app.press("enter");
+    app.wait(SECOND);
+    app.wait(Duration::from_secs(11 * HOUR + 55 * 60));
+    assert!(!app.asks_for_code(), "no dialog by itself");
+    assert_eq!(app.messages(), 1);
+    let tag = format!("login-{}", id.number());
+    let notes = app.cx.shown_system_notifications();
+    let note = notes.iter().find(|n| *n.tag == *tag).expect("it");
+    assert_eq!(note.title, "Robot needs a new MFA code");
+    assert!(note.body.starts_with("Robot works until "));
+
+    app.respond(&tag, Some("log-in"));
+    assert!(app.asks_for_code());
+    app.press("escape");
+    assert_eq!(app.messages(), 1, "it is still true");
+    assert_eq!(app.named("Robot").1, State::Active);
+    app.click("Enter code");
+    assert!(app.asks_for_code());
+    app.sts.state().code = Some("222222");
+    app.type_text("222222");
+    app.press("enter");
+    app.wait(SECOND);
+    app.closed();
+    assert_eq!(app.messages(), 0);
+    app.wait(Duration::from_secs(HOUR));
+    assert_eq!(app.named("Robot").1, State::Active);
+}
+
+#[gpui_kit::test]
+fn creates_a_chained_session_from_the_menu(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.select("Billing");
+    // Start, Change, Create Chained Session.
+    app.press("shift-f10 down down down enter");
+    assert!(app.dialog() && app.has("Assumer Session"));
+    let billing = app.with_role("Audit");
+    assert_eq!(app.assumer(), Assumer::of(&billing));
+    app.fill("Session Alias", "Partner");
+    app.fill("Role ARN", "no");
+    app.fill("Role Session Name", "x");
+    app.press("enter");
+    let expected = [
+        "Role ARN is not valid.",
+        "Use 2 to 64 letters, digits and _ + = , . @ -.",
+    ];
+    assert_eq!(app.said(), expected);
+    app.fill("Role ARN", "arn:aws:iam::444455556666:role/Deploy");
+    app.fill("Role Session Name", "ada");
+    // Another one, found by typing.
+    app.press("tab enter");
+    app.type_text("admin");
+    app.press("enter");
+    let admin = app.with_role("Admin");
+    assert_eq!(app.assumer(), Assumer::of(&admin));
+    app.click("Create Session");
+    assert!(!app.dialog());
+    let kind = SessionKind::IamRoleChained {
+        assumer: Assumer::of(&admin).unwrap(),
+        role_arn: "arn:aws:iam::444455556666:role/Deploy".into(),
+        role_session_name: Some("ada".into()),
+    };
+    assert_eq!(app.named("Partner").0.kind, kind);
+
+    // With the mouse, and not for a chained one.
+    app.act(|w, cx| w.right_click(("row", 0usize), cx));
+    app.click("Create Chained Session");
+    assert!(app.dialog());
+    app.press("escape");
+    app.closed();
+    app.select("Partner");
+    app.press("shift-f10");
+    assert!(app.has("Pin Session") && !app.has("Create Chained Session"));
+    app.press("escape");
+
+    app.edit("Partner");
+    assert_eq!(app.assumer(), Assumer::of(&admin));
+    app.press("tab enter");
+    assert!(!app.dialog(), "saved");
+
+    // Its assumer is away until the next login.
+    let integration = app.integration_id();
+    app.send(Command::LogOut(integration));
+    app.edit("Partner");
+    assert_eq!(app.assumer(), None);
+    app.press("tab enter");
+    assert_eq!(app.said(), ["Choose the session it starts from."]);
+}
+
+#[gpui_kit::test]
+fn an_assumer_can_be_told_from_another(cx: &mut TestAppContext) {
+    let mut app = Harness::with(cx, &[], "");
+    app.act(|w, cx| w.click("first-session", cx));
+    app.access_method("up");
+    app.click("Create Session");
+    let choose = "Choose the session it starts from.";
+    assert_eq!(app.said().last().unwrap(), choose, "there is none");
+    app.press("escape");
+    app.closed();
+
+    app.add_user("Robot", "", "eu-west-1");
+    for n in 0..300 {
+        app.view.read_with(app.cx, |v, _| {
+            let mut draft = federated(&format!("Platform {n}"), "Developer");
+            draft.region = "us-east-1".into();
+            v.send(Command::CreateSession { draft, keys: None });
+        });
+    }
+    app.add_user("Robot", "", "us-west-2");
+    let robots: Vec<_> = app.view.read_with(app.cx, |v, _| {
+        let sessions = &v.snapshot.as_ref().unwrap().sessions;
+        let robots = sessions.iter().filter(|(s, _)| s.alias == "Robot");
+        robots.map(|(s, _)| Assumer::of(s)).collect()
+    });
+    let first = app.named("Platform 0").0;
+    app.add_chained("Chained", &first);
+    app.click("Add Session");
+    app.access_method("up");
+    for (search, expected) in [
+        ("robot · us-w", robots[1].clone()),
+        ("robot", robots[0].clone()),
+        ("platform 299", Assumer::of(&app.named("Platform 299").0)),
+    ] {
+        app.click("Assumer Session");
+        app.type_text(search);
+        app.press("down up enter");
+        assert_eq!(app.assumer(), expected, "{search}");
+    }
+    app.click("Assumer Session");
+    app.type_text("chainedrole");
+    app.press("enter");
+    let last = Assumer::of(&app.named("Platform 299").0);
+    assert_eq!(app.assumer(), last, "a chained one is not offered");
+}
+
+#[gpui_kit::test]
+fn tests_the_credentials(cx: &mut TestAppContext) {
+    let passed = "Test passed. Credentials can be generated. None were saved.";
+    let mut app = Harness::new(cx);
+    app.add_user("Robot", DEVICE, "eu-west-1");
+    app.add_user("Plain", "", "eu-west-1");
+    let (robot, plain) = (app.named("Robot").0, app.named("Plain").0);
+    app.add_chained("Billed", &plain);
+    app.add_chained("Night", &robot);
+    app.add_federated("Platform", "Developer");
+    app.click("Add Session");
+    assert!(!app.has("Test credentials"));
+    app.press("escape");
+
+    for (alias, said) in [
+        ("Plain", passed),
+        ("Billed", passed),
+        (
+            "Robot",
+            "Test passed. The access keys work. The MFA code is asked for when the session starts.",
+        ),
+        ("Night", "MFA code needed. Start Robot, then test again."),
+        ("Platform", "Log in first. Start Platform, then test again."),
+    ] {
+        app.edit(alias);
+        app.click("Test credentials");
+        app.wait(Duration::from_secs(2));
+        assert!(app.has(said), "{alias}");
+        assert!(!app.asks_for_code());
+        app.click("Session Alias");
+        app.type_text("x");
+        assert!(!app.has(said), "{alias}: something was typed");
+        app.press("escape");
+    }
+    assert_eq!(app.company.page().windows, 0);
+    assert_eq!(app.credentials(), "");
+
+    app.sts.state().refuses = Some(("AssumeRole", "AccessDenied"));
+    app.edit("Billed");
+    app.fill("Role ARN", "no");
+    app.click("Test credentials");
+    assert_eq!(app.said(), ["Role ARN is not valid."]);
+    app.fill("Role ARN", ROLE);
+    // By keyboard: name, assumer, Edit Session, Cancel, Test credentials.
+    app.press("tab tab tab tab tab enter");
+    app.wait(Duration::from_secs(2));
+    app.act(|w, _| {
+        let said = w.find("test-result").bounds();
+        assert!(said.bottom() < w.find_by_label("Test credentials").bounds().top());
+    });
+    assert!(app.has(
+        "Access denied. Plain may not assume this role. Its trust policy must allow it. A role \
+         that asks for an MFA code can only start from an IAM User with an MFA device."
+    ));
+
+    // The form closes while it runs.
+    app.click("Test credentials");
+    app.click("Cancel");
+    app.wait(Duration::from_secs(2));
+    assert!(!app.dialog());
+    assert_eq!(app.messages(), 0);
+}
+
+#[gpui_kit::test]
+fn a_refused_chain_names_its_assumer(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_user("Plain", "", "eu-west-1");
+    let plain = app.named("Plain").0;
+    app.add_chained("Billed", &plain);
+    app.sts.state().refuses = Some(("GetSessionToken", "InvalidClientTokenId"));
+    app.start_named("Billed");
+    app.wait(SECOND);
+    assert_eq!(app.messages(), 1);
+    assert_eq!(app.named("Billed").1, State::Inactive);
+
+    // One that is away is named by its role.
+    let gone = Assumer::Role {
+        integration: app.integration_id(),
+        account_id: "444455556666".into(),
+        role: "Gone".into(),
+    };
+    let name = app.view.read_with(app.cx, |v, _| v.starts_from(&gone).name);
+    assert_eq!(name, "Gone in 444455556666");
+}
+
+#[gpui_kit::test]
+fn deleting_an_assumer_names_what_goes_too(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    let (audit, admin) = (app.with_role("Audit"), app.with_role("Admin"));
+    app.add_chained("One", &audit);
+    app.add_user("Robot", "", "eu-west-1");
+    let robot = app.named("Robot").0;
+    for n in 0..30 {
+        app.add_chained(&format!("Of{n}"), &robot);
+    }
+    app.add_chained("Two", &admin);
+    app.select("Robot");
+    app.act(|w, cx| w.within("action-bar").click("delete", cx));
+    app.act(|w, _| {
+        let list = w.find("going-too").bounds();
+        assert!(list.size.height <= gpui_kit::px(160.), "it scrolls");
+    });
+    app.click("Delete");
+    app.closed();
+    assert_eq!(app.rows().len(), 6);
+    assert_eq!(app.aws.keychain.len(), 0);
+
+    app.select("One");
+    app.act(|w, cx| w.within("action-bar").click("delete", cx));
+    assert!(!app.there("going-too"));
+    app.press("escape");
+    app.closed();
+    app.integration_menu("logged out");
+    app.click("Delete");
+    assert!(app.there("going-too"));
+    app.click("Delete");
+    app.closed();
+    assert_eq!(app.rows(), ["CI User "]);
 }

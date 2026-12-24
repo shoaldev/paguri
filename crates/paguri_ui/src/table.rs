@@ -14,7 +14,7 @@ use gpui_kit::{
     deferred, div, font, point, px,
 };
 use paguri_core::list::{Column, Section, Sort};
-use paguri_core::session::{Session, SessionKind, State};
+use paguri_core::session::{Assumer, Session, SessionKind, State};
 
 use crate::assets::{Icon, aws, icon};
 use crate::theme::{self, TextSize as _, color};
@@ -190,8 +190,8 @@ impl TableDelegate for Sessions {
                 let token = match session.kind {
                     SessionKind::SingleSignOn { .. } => theme::PRIMARY,
                     SessionKind::Federated { .. } => theme::CYAN,
-                    SessionKind::IamRoleChained => theme::PURPLE,
-                    SessionKind::IamUser => theme::ORANGE,
+                    SessionKind::IamRoleChained { .. } => theme::PURPLE,
+                    SessionKind::IamUser { .. } => theme::ORANGE,
                 };
                 chip(text)
                     .h(px(20.))
@@ -379,7 +379,7 @@ impl MainWindow {
         } else {
             Icon::Stop
         };
-        let can_edit = session.address().is_some();
+        let (can_edit, assumer) = (session.integration().is_none(), Assumer::of(session));
         let view = cx.entity();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let item =
@@ -403,6 +403,13 @@ impl MainWindow {
                     menu.min_w(px(150.))
                         .item(item("Named Profile", Icon::Account, Self::change_profile))
                         .item(item("Region", Icon::Globe, Self::change_region))
+                })
+                .when(assumer.is_some(), |menu| {
+                    menu.item(item(
+                        "Create Chained Session",
+                        Icon::Key,
+                        Self::create_chained,
+                    ))
                 })
                 .separator()
                 .item(item(pin, Icon::Pin, |v, id, _, _| v.toggle_pin(id)))

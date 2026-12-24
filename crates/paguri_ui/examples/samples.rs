@@ -1,4 +1,4 @@
-//! For developers: the window with made-up sessions and a made-up AWS (004 to 006 and 012,
+//! For developers: the window with made-up sessions and a made-up AWS (004 to 007 and 012,
 //! quickstart.md). Everything it writes, also its AWS files, is in `target/paguri-samples`. Cargo never puts an example into the program.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -12,15 +12,15 @@ use jiff::Timestamp;
 use paguri_aws::stand_in::{Answer, Request};
 use paguri_aws::{Client, LoginResponse};
 use paguri_core::aws_files::Paths;
-use paguri_core::keys::Keys;
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{Federated, SessionKind};
+use paguri_core::session::{Access, Assumer, Draft, SessionKind};
 use paguri_core::workspace::{Store, Workspace};
 use paguri_service::browser::{Browser, Closed, Work};
+use paguri_service::iam::Iam;
 use paguri_service::keychain::Keychain;
 use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
-use paguri_service::{Config, KeysFuture, Service};
+use paguri_service::{Config, Service};
 use secrecy::SecretString;
 use serde_json::json;
 
@@ -35,6 +35,10 @@ const SOMEBODY_ELSES: &str = "\
 aws_access_key_id = made-up-long-term-key
 aws_secret_access_key = made-up-long-term-secret
 ";
+/// The only code that is right. AWS takes it more than once here.
+const CODE: &str = "123456";
+/// No role may be assumed from the session of this name.
+const NOT_TRUSTED: &str = "NotTrusted";
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// What the page of the company sends: Developer and ReadOnly in 111122223333, Developer in
@@ -113,15 +117,27 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     fs::create_dir_all(folder.join(".aws"))?;
     fs::write(folder.join(".aws/credentials"), SOMEBODY_ELSES)?;
-    Store::open(&folder)?.change(|workspace| fill(workspace, count))?;
-    let sso = Sso::new(Memory::default(), |region| {
+    let keychain = Memory::default();
+    let mut store = Store::open(&folder)?;
+    store.change(|workspace| fill(workspace, count))?;
+    let sessions = store.workspace().sessions().iter();
+    for user in sessions.filter(|s| matches!(s.kind, SessionKind::IamUser { .. })) {
+        let id = user.id().number();
+        let made_up = json!({"access_key_id": "AKIAMADEUPEXAMPLE", "secret_access_key": "made-up"});
+        keychain.write(&format!("session-{id}"), &made_up.to_string().into())?;
+    }
+    let iam = Iam::new(
+        keychain.clone(),
+        |region| Client::stand_in(region, iam_keys),
+        "Ada",
+    );
+    let sso = Sso::new(keychain, |region| {
         let started = Arc::new(Mutex::new(SystemTime::now()));
         Client::stand_in(region, move |request| {
             let answer = answer(&request, &mut started.lock().unwrap());
             async { answer }
         })
     });
-    let role_keys = sso.source();
     let saml = Saml::new(
         Pretend::default(),
         |region| Client::stand_in(region, saml_keys),
@@ -130,12 +146,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let service = Service::start(Config {
         paths: Paths::new(None, None, &folder),
         folder: folder.clone(),
-        source: saml.source(Arc::new(move |workspace, session| match session.kind {
-            SessionKind::SingleSignOn { .. } => role_keys(workspace, session),
-            _ => made_up_keys(),
-        })),
+        source: iam.source(saml.source(sso.source())),
         sso,
         saml,
+        iam,
         now: Arc::new(SystemTime::now),
     });
     paguri_ui::run(service, folder);
@@ -156,8 +170,18 @@ fn fill(workspace: &mut Workspace, count: usize) -> paguri_core::Result<()> {
     for n in 0..count {
         let (alias, role, profile, region) = SAMPLES[n % SAMPLES.len()];
         let kind = match alias {
-            "Billing Audit" => SessionKind::IamRoleChained,
-            "CI User" => SessionKind::IamUser,
+            "Billing Audit" => SessionKind::IamRoleChained {
+                assumer: Assumer::Role {
+                    integration: company,
+                    account_id: account_id("Shop Production"),
+                    role: "ReadOnlyAccess".into(),
+                },
+                role_arn: "arn:aws:iam::444455556666:role/BillingAudit".into(),
+                role_session_name: None,
+            },
+            "CI User" => SessionKind::IamUser {
+                mfa_device: Some("arn:aws:iam::111122223333:mfa/ci".into()),
+            },
             _ => SessionKind::SingleSignOn {
                 integration: company,
                 account_id: account_id(alias),
@@ -171,31 +195,57 @@ fn fill(workspace: &mut Workspace, count: usize) -> paguri_core::Result<()> {
         workspace.add_session(alias, kind, ProfileName::new(profile)?, region.into())?;
     }
     for (alias, role, url) in FEDERATED {
-        workspace.add_federated(Federated {
-            alias: alias.into(),
-            profile: ProfileName::new("example")?,
-            region: "ap-southeast-1".into(),
-            url: url.into(),
-            role_arn: format!("arn:aws:iam::111122223333:role/{role}"),
-            provider_arn: "arn:aws:iam::111122223333:saml-provider/Example".into(),
-        })?;
+        workspace.add_draft(draft(
+            alias,
+            Access::Federated {
+                url: url.into(),
+                role_arn: format!("arn:aws:iam::111122223333:role/{role}"),
+                provider_arn: "arn:aws:iam::111122223333:saml-provider/Example".into(),
+            },
+        )?)?;
+    }
+    let plain = Access::User {
+        mfa_device: String::new(),
+    };
+    workspace.add_draft(draft("Backup User", plain)?)?;
+    let gone = Assumer::Role {
+        integration: company,
+        account_id: "444455556666".into(),
+        role: "Removed".into(),
+    };
+    let assumer = |alias: &str| {
+        let session = workspace.sessions().iter().find(|s| s.alias == alias);
+        session.and_then(Assumer::of)
+    };
+    let chained = [
+        ("Night Backup", assumer("CI User"), "Backup"),
+        ("Partner Audit", assumer("Example Platform"), "Audit"),
+        ("Closed Account", assumer("Backup User"), NOT_TRUSTED),
+        ("Old Project", Some(gone), "Audit"),
+    ];
+    for (alias, assumer, role) in chained {
+        // With a few samples only there may be no CI User.
+        let Some(assumer) = assumer else {
+            continue;
+        };
+        let access = Access::Chained {
+            assumer,
+            role_arn: format!("arn:aws:iam::444455556666:role/{role}"),
+            role_session_name: String::new(),
+        };
+        workspace.add_draft(draft(alias, access)?)?;
     }
     let logged_in = workspace.addresses()[0].id();
     workspace.note_login(logged_in, true)?;
     Ok(())
 }
 
-fn made_up_keys() -> KeysFuture {
-    Box::pin(async {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let ends_at = SystemTime::now() + HOUR;
-        let made_up = |name: &str| format!("made-up-{name}").into();
-        Ok(Keys::new(
-            made_up("key"),
-            made_up("secret"),
-            made_up("token"),
-            ends_at,
-        )?)
+fn draft(alias: &str, access: Access) -> paguri_core::Result<Draft> {
+    Ok(Draft {
+        alias: alias.into(),
+        profile: ProfileName::new("example")?,
+        region: "ap-southeast-1".into(),
+        access,
     })
 }
 
@@ -232,18 +282,35 @@ impl Browser for Pretend {
 }
 
 async fn saml_keys(_: Request) -> Answer {
-    let ends_at = Timestamp::try_from(SystemTime::now() + HOUR).unwrap();
+    sts_keys("AssumeRoleWithSAML", HOUR)
+}
+
+async fn iam_keys(request: Request) -> Answer {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let has = |what: &str| request.body.contains(what);
+    if has(NOT_TRUSTED) || has("TokenCode=") && !has(&format!("TokenCode={CODE}")) {
+        let body = "<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>";
+        return Answer::Error(403, "AccessDenied", body.into());
+    }
+    if has("Action=GetSessionToken&") {
+        return sts_keys("GetSessionToken", 12 * HOUR);
+    }
+    sts_keys("AssumeRole", HOUR)
+}
+
+fn sts_keys(call: &str, life: Duration) -> Answer {
+    let ends_at = Timestamp::try_from(SystemTime::now() + life).unwrap();
     Answer::Ok(format!(
-        "<AssumeRoleWithSAMLResponse><AssumeRoleWithSAMLResult><Credentials>\
+        "<{call}Response><{call}Result><Credentials>\
          <AccessKeyId>made-up-key</AccessKeyId><SecretAccessKey>made-up-secret</SecretAccessKey>\
          <SessionToken>made-up-token</SessionToken><Expiration>{ends_at}</Expiration>\
-         </Credentials></AssumeRoleWithSAMLResult></AssumeRoleWithSAMLResponse>"
+         </Credentials></{call}Result></{call}Response>"
     ))
 }
 
 /// A keychain that is gone when the program ends.
-#[derive(Default)]
-struct Memory(Mutex<HashMap<String, SecretString>>);
+#[derive(Default, Clone)]
+struct Memory(Arc<Mutex<HashMap<String, SecretString>>>);
 
 impl Keychain for Memory {
     fn read(&self, name: &str) -> Result<Option<SecretString>, paguri_service::Error> {

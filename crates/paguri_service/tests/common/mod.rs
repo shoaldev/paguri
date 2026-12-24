@@ -13,6 +13,7 @@ use paguri_aws::{Client, LoginResponse};
 use paguri_core::session::LoginRole;
 use paguri_service::Error;
 use paguri_service::browser::{Browser, Closed, Work};
+use paguri_service::iam::Iam;
 use paguri_service::keychain::Keychain;
 use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
@@ -323,7 +324,7 @@ impl Company {
                             "<ErrorResponse><Error><Code>{code}</Code><Message>HIDDEN</Message></Error></ErrorResponse>"
                         ),
                     ),
-                    None => Answer::Ok(saml_keys(clock.now())),
+                    None => Answer::Ok(sts_keys("AssumeRoleWithSAML", clock.now(), HOUR)),
                 };
                 async { answer }
             })
@@ -337,8 +338,98 @@ pub fn saml() -> Saml {
     Company::new(&Aws::new(0, false)).saml(Path::new("unused"))
 }
 
-fn saml_keys(now: SystemTime) -> String {
-    let end = now + Duration::from_secs(HOUR);
+/// STS for the keys of users and chained sessions.
+#[derive(Clone)]
+pub struct Sts {
+    state: Arc<Mutex<StsState>>,
+    clock: Clock,
+    keychain: Memory,
+}
+
+pub struct StsState {
+    /// What the MFA device shows. Used up by the request that has it.
+    pub code: Option<&'static str>,
+    /// A call and the name of the error with which AWS refuses it.
+    pub refuses: Option<(&'static str, &'static str)>,
+    pub asked: Vec<Request>,
+}
+
+impl Sts {
+    pub fn new(aws: &Aws) -> Self {
+        let state = StsState {
+            code: None,
+            refuses: None,
+            asked: Vec::new(),
+        };
+        Self {
+            state: Arc::new(Mutex::new(state)),
+            clock: aws.clock.clone(),
+            keychain: aws.keychain.clone(),
+        }
+    }
+
+    pub fn state(&self) -> std::sync::MutexGuard<'_, StsState> {
+        self.state.lock().unwrap()
+    }
+
+    pub fn asked_for(&self, what: &str) -> usize {
+        let asked = &self.state().asked;
+        asked.iter().filter(|r| r.body.contains(what)).count()
+    }
+
+    /// The person on this computer is Ada.
+    pub fn iam(&self) -> Iam {
+        let (state, clock) = (self.state.clone(), self.clock.clone());
+        let connect = move |region: &str| {
+            let (state, clock) = (state.clone(), clock.clone());
+            Client::stand_in(region, move |request| {
+                let answer = sts_answer(&mut state.lock().unwrap(), &request, clock.now());
+                state.lock().unwrap().asked.push(request);
+                async move {
+                    // As long as a person needs to press Cancel.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    answer
+                }
+            })
+        };
+        let clock = self.clock.clone();
+        Iam::new(self.keychain.clone(), connect, "Ada L").with_clock(move || clock.now())
+    }
+}
+
+fn sts_answer(state: &mut StsState, request: &Request, now: SystemTime) -> Answer {
+    let refuse = |code: &'static str| {
+        let body = format!(
+            "<ErrorResponse><Error><Code>{code}</Code><Message>HIDDEN</Message></Error></ErrorResponse>"
+        );
+        Answer::Error(403, code, body)
+    };
+    let has = |what: &str| request.body.contains(what);
+    if let Some((call, code)) = state.refuses
+        && has(&format!("Action={call}&"))
+    {
+        return refuse(code);
+    }
+    if has("Action=AssumeRole&") {
+        return Answer::Ok(sts_keys("AssumeRole", now, HOUR));
+    }
+    assert!(has("Action=GetSessionToken&"), "{request:?}");
+    if has("TokenCode=") {
+        let right = state.code.take_if(|code| has(&format!("TokenCode={code}")));
+        if right.is_none() {
+            return refuse("AccessDenied");
+        }
+    }
+    Answer::Ok(sts_keys("GetSessionToken", now, 12 * HOUR))
+}
+
+/// For tests that have no users.
+pub fn iam() -> Iam {
+    Sts::new(&Aws::new(0, false)).iam()
+}
+
+fn sts_keys(call: &str, now: SystemTime, life: u64) -> String {
+    let end = now + Duration::from_secs(life);
     let seconds = end.duration_since(UNIX_EPOCH).unwrap().as_secs();
     // Days since 1970 to a date, after Howard Hinnant.
     let (days, time) = ((seconds / 86400) as i64 + 719_468, seconds % 86400);
@@ -354,11 +445,11 @@ fn saml_keys(now: SystemTime) -> String {
     };
     let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
     format!(
-        "<AssumeRoleWithSAMLResponse><AssumeRoleWithSAMLResult><Credentials>\
+        "<{call}Response><{call}Result><Credentials>\
          <AccessKeyId>ASIAEXAMPLE</AccessKeyId><SecretAccessKey>HIDDEN-k</SecretAccessKey>\
          <SessionToken>HIDDEN-t</SessionToken>\
          <Expiration>{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z</Expiration>\
-         </Credentials></AssumeRoleWithSAMLResult></AssumeRoleWithSAMLResponse>"
+         </Credentials></{call}Result></{call}Response>"
     )
 }
 

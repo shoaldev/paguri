@@ -1,5 +1,6 @@
 //! `workspace.json`: sessions, integrations, profiles, options, and what Paguri wrote to the AWS files. No secrets.
 
+use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,7 @@ use crate::integration::{
     AccountRole, Integration, IntegrationId, Remembered, check_alias, clean_start_url,
 };
 use crate::profile::ProfileName;
-use crate::session::{Federated, Session, SessionId, SessionKind, check_region};
+use crate::session::{Access, Assumer, Draft, Session, SessionId, SessionKind, check_region};
 use crate::{Error, Result};
 
 const VERSION: u32 = 1;
@@ -161,36 +162,83 @@ impl Workspace {
     }
 
     /// Adds its address and its profile if they are new.
-    pub fn add_federated(&mut self, new: Federated) -> Result<SessionId> {
-        let (region, alias) = (new.region.clone(), new.alias.trim().into());
-        let (kind, profile) = self.federated(new)?;
-        self.add_session(alias, kind, profile, region)
+    pub fn add_draft(&mut self, new: Draft) -> Result<SessionId> {
+        let kind = self.kind_of(new.access)?;
+        self.bring_profile(&new.profile);
+        self.add_session(new.alias.trim().into(), kind, new.profile, new.region)
     }
 
-    /// Keeps the pin. The address it had stays.
-    pub fn edit_federated(&mut self, id: SessionId, new: Federated) -> Result<()> {
+    /// Keeps the number and the pin. The access method cannot change. The address it had stays.
+    pub fn edit_with_draft(&mut self, id: SessionId, new: Draft) -> Result<()> {
         let mut session = self.session(id).ok_or(NO_SESSION)?.clone();
-        if session.address().is_none() {
+        let kind = self.kind_of(new.access)?;
+        if discriminant(&kind) != discriminant(&session.kind) {
             return Err(NO_SESSION);
         }
+        self.bring_profile(&new.profile);
         session.alias = new.alias.trim().into();
-        session.region.clone_from(&new.region);
-        (session.kind, session.profile) = self.federated(new)?;
+        (session.kind, session.profile, session.region) = (kind, new.profile, new.region);
         self.change_session(session)
     }
 
-    fn federated(&mut self, new: Federated) -> Result<(SessionKind, ProfileName)> {
-        let url = clean_url(&new.url)?;
-        let address = self.addresses.iter().find(|a| a.url == url).map(|a| a.id);
-        let kind = SessionKind::Federated {
-            address: address.unwrap_or_else(|| self.push_address(url)),
-            role_arn: new.role_arn.trim().into(),
-            provider_arn: new.provider_arn.trim().into(),
-        };
-        if !self.profiles.contains(&new.profile) {
-            self.profiles.push(new.profile.clone());
+    fn kind_of(&mut self, access: Access) -> Result<SessionKind> {
+        let optional = |text: String| Some(text.trim().to_owned()).filter(|t| !t.is_empty());
+        Ok(match access {
+            Access::Federated {
+                url,
+                role_arn,
+                provider_arn,
+            } => {
+                let url = clean_url(&url)?;
+                let address = self.addresses.iter().find(|a| a.url == url).map(|a| a.id);
+                SessionKind::Federated {
+                    address: address.unwrap_or_else(|| self.push_address(url)),
+                    role_arn: role_arn.trim().into(),
+                    provider_arn: provider_arn.trim().into(),
+                }
+            }
+            Access::Chained {
+                assumer,
+                role_arn,
+                role_session_name,
+            } => SessionKind::IamRoleChained {
+                assumer,
+                role_arn: role_arn.trim().into(),
+                role_session_name: optional(role_session_name),
+            },
+            Access::User { mfa_device } => SessionKind::IamUser {
+                mfa_device: optional(mfa_device),
+            },
+        })
+    }
+
+    fn bring_profile(&mut self, name: &ProfileName) {
+        if !self.profiles.contains(name) {
+            self.profiles.push(name.clone());
         }
-        Ok((kind, new.profile))
+    }
+
+    /// The session whose keys a chained session needs first. For a role of an integration it is made
+    /// here: a logout or a sync may have removed the one in the list. None for other sessions.
+    pub fn assumer_of(&self, session: &Session) -> Option<Session> {
+        let SessionKind::IamRoleChained { assumer, .. } = &session.kind else {
+            return None;
+        };
+        match assumer.clone() {
+            Assumer::Session(id) => self.session(id).cloned(),
+            Assumer::Role {
+                integration,
+                account_id,
+                role,
+            } => Some(Session {
+                kind: SessionKind::SingleSignOn {
+                    integration,
+                    account_id,
+                    role,
+                },
+                ..session.clone()
+            }),
+        }
     }
 
     pub fn add_integration(
@@ -288,11 +336,11 @@ impl Workspace {
         Ok(self.remove_sessions(|s| s.integration() == Some(id)))
     }
 
-    /// With its sessions. Gives those.
+    /// With its sessions and those that start from its roles. Gives them.
     pub fn delete_integration(&mut self, id: IntegrationId) -> Result<Vec<SessionId>> {
         self.integration_mut(id)?;
         self.integrations.retain(|i| i.id != id);
-        Ok(self.remove_sessions(|s| s.integration() == Some(id)))
+        Ok(self.remove_sessions(|s| s.integration() == Some(id) || s.starts_from(id)))
     }
 
     fn integration_mut(&mut self, id: IntegrationId) -> Result<&mut Integration> {
@@ -341,16 +389,16 @@ impl Workspace {
     pub fn use_profile(&mut self, id: SessionId, name: ProfileName) -> Result<()> {
         let session = self.sessions.iter_mut().find(|s| s.id == id);
         session.ok_or(NO_SESSION)?.profile = name.clone();
-        if !self.profiles.contains(&name) {
-            self.profiles.push(name);
-        }
+        self.bring_profile(&name);
         Ok(())
     }
 
-    pub fn delete_session(&mut self, id: SessionId) -> Result<()> {
-        let index = self.sessions.iter().position(|s| s.id == id);
-        self.sessions.remove(index.ok_or(NO_SESSION)?);
-        Ok(())
+    /// With the chained sessions that start from it. Gives all of them.
+    pub fn delete_session(&mut self, id: SessionId) -> Result<Vec<SessionId>> {
+        let assumer = Assumer::of(self.session(id).ok_or(NO_SESSION)?);
+        Ok(self.remove_sessions(|s| {
+            s.id == id || assumer.as_ref().is_some_and(|a| s.assumer() == Some(a))
+        }))
     }
 
     pub fn add_profile(&mut self, name: ProfileName) -> Result<()> {
@@ -405,14 +453,23 @@ impl Workspace {
         if !self.profiles.contains(&session.profile) {
             return Err(NO_PROFILE);
         }
-        match session.kind {
+        match &session.kind {
             SessionKind::SingleSignOn { integration, .. }
-                if self.integration(integration).is_none() =>
-            {
-                Err(NO_INTEGRATION)
-            }
-            SessionKind::Federated { address, .. } if self.address(address).is_none() => {
+            | SessionKind::IamRoleChained {
+                assumer: Assumer::Role { integration, .. },
+                ..
+            } if self.integration(*integration).is_none() => Err(NO_INTEGRATION),
+            SessionKind::Federated { address, .. } if self.address(*address).is_none() => {
                 Err(NO_ADDRESS)
+            }
+            SessionKind::IamRoleChained {
+                assumer: Assumer::Session(id),
+                ..
+            } => {
+                // Also refuses a role of an integration by its number, and a chain of more than one.
+                let can = |s: &Session| Assumer::of(s) == Some(Assumer::Session(*id));
+                let can = self.session(*id).is_some_and(can);
+                can.then_some(()).ok_or(NO_ASSUMER)
             }
             _ => Ok(()),
         }
@@ -457,6 +514,7 @@ fn is_of(session: &Session, id: IntegrationId, role: &AccountRole) -> bool {
 const NO_INTEGRATION: Error = Error::WrongInput("There is no such integration");
 const NO_ADDRESS: Error = Error::WrongInput("There is no such address");
 const NO_SESSION: Error = Error::WrongInput("There is no such session");
+const NO_ASSUMER: Error = Error::WrongInput("Choose the session it starts from");
 const NO_PROFILE: Error = Error::WrongInput("There is no such profile");
 
 /// The workspace and the folder it is kept in.
@@ -556,7 +614,7 @@ mod tests {
     }
 
     fn add(workspace: &mut Workspace, alias: &str, profile: &str) -> SessionId {
-        let kind = SessionKind::IamUser;
+        let kind = SessionKind::IamUser { mfa_device: None };
         workspace
             .add_session(alias.into(), kind, name(profile), "eu-west-1".into())
             .unwrap()
@@ -708,27 +766,136 @@ mod tests {
 
     const URL: &str = "https://login.example.com/saml/aws";
 
-    fn federated(alias: &str) -> Federated {
-        Federated {
+    fn federated(alias: &str) -> Draft {
+        federated_at(alias, &format!(" {URL} "))
+    }
+
+    fn federated_at(alias: &str, url: &str) -> Draft {
+        let access = Access::Federated {
+            url: url.into(),
+            role_arn: "arn:aws:iam::111122223333:role/Developer\n".into(),
+            provider_arn: " arn:aws:iam::111122223333:saml-provider/Example".into(),
+        };
+        draft(alias, access)
+    }
+
+    fn draft(alias: &str, access: Access) -> Draft {
+        Draft {
             alias: alias.into(),
             profile: name("example"),
             region: "ap-southeast-1".into(),
-            url: format!(" {URL} "),
-            role_arn: "arn:aws:iam::111122223333:role/Developer\n".into(),
-            provider_arn: " arn:aws:iam::111122223333:saml-provider/Example".into(),
+            access,
         }
+    }
+
+    fn user(alias: &str) -> Draft {
+        let mfa_device = " GAHT12345678 ".into();
+        draft(alias, Access::User { mfa_device })
+    }
+
+    fn chained(alias: &str, assumer: &Assumer) -> Draft {
+        let access = Access::Chained {
+            assumer: assumer.clone(),
+            role_arn: " arn:aws:iam::444455556666:role/Audit ".into(),
+            role_session_name: " ".into(),
+        };
+        draft(alias, access)
+    }
+
+    #[test]
+    fn a_chained_session_starts_from_a_role_or_a_session() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        let ids = store.change(|w| {
+            let company = company(w);
+            w.sync(company, &roles(&[("Shop", SHOP, "Admin")]))?;
+            let assumers = [
+                w.sessions()[0].id(),
+                w.add_draft(federated("Platform"))?,
+                w.add_draft(user("CI"))?,
+            ];
+            for id in assumers {
+                let assumer = Assumer::of(w.session(id).unwrap()).unwrap();
+                w.add_draft(chained("Billing", &assumer))?;
+            }
+            Ok(assumers)
+        });
+        let ids = ids.unwrap();
+        let again = Store::open(folder.path()).unwrap();
+        let workspace = again.workspace();
+        assert_eq!(workspace, store.workspace());
+        for (chained, assumer) in workspace.sessions()[3..].iter().zip(ids) {
+            let found = workspace.assumer_of(chained).unwrap();
+            assert_eq!(found.kind, workspace.session(assumer).unwrap().kind);
+            assert!(workspace.assumer_of(&found).is_none());
+            assert!(Assumer::of(chained).is_none());
+            assert!(
+                matches!(&chained.kind, SessionKind::IamRoleChained { role_arn, role_session_name: None, .. }
+                if role_arn.ends_with("/Audit"))
+            );
+        }
+        let ci = workspace.session(ids[2]).unwrap();
+        assert!(
+            matches!(&ci.kind, SessionKind::IamUser { mfa_device: Some(d) } if d == "GAHT12345678")
+        );
+
+        // By number only what was made by hand and is not chained itself.
+        let chain = workspace.sessions()[3].id();
+        for wrong in [ids[0], chain, SessionId(999)] {
+            let new = chained("Wrong", &Assumer::Session(wrong));
+            assert!(store.change(|w| w.add_draft(new)).is_err());
+        }
+        let nowhere = Assumer::Role {
+            integration: IntegrationId(999),
+            account_id: SHOP.into(),
+            role: "Admin".into(),
+        };
+        assert!(
+            store
+                .change(|w| w.add_draft(chained("Wrong", &nowhere)))
+                .is_err()
+        );
+        let edit = |w: &mut Workspace| w.edit_with_draft(chain, user("CI"));
+        assert!(store.change(edit).is_err(), "another access method");
+        assert_eq!(store.workspace(), again.workspace());
+    }
+
+    #[test]
+    fn what_starts_from_a_session_goes_with_it() {
+        let mut workspace = Workspace::default();
+        let id = company(&mut workspace);
+        let list = roles(&[("Shop", SHOP, "Admin"), ("Shop", SHOP, "ReadOnly")]);
+        workspace.sync(id, &list).unwrap();
+        let ci = workspace.add_draft(user("CI")).unwrap();
+        let mut from = |session: SessionId| {
+            let assumer = Assumer::of(workspace.session(session).unwrap()).unwrap();
+            workspace.add_draft(chained("Billing", &assumer)).unwrap()
+        };
+        let (of_user, admin) = (from(ci), from(SessionId(2)));
+        let read_only = from(SessionId(3));
+        assert_eq!(workspace.delete_session(ci), Ok(vec![ci, of_user]));
+
+        // A logout and a sync leave them, and give them their assumer back.
+        workspace.forget_sessions(id).unwrap();
+        assert_eq!(workspace.sessions().len(), 2);
+        assert!(workspace.is_sound());
+        workspace.sync(id, &list).unwrap();
+        let new = workspace.sessions()[2].id();
+        assert_eq!(workspace.delete_session(new), Ok(vec![admin, new]));
+        // The role is gone.
+        workspace.sync(id, &[]).unwrap();
+        assert_eq!(workspace.sessions().len(), 1);
+        assert!(workspace.is_sound());
+        assert_eq!(workspace.delete_integration(id), Ok(vec![read_only]));
+        assert!(workspace.sessions().is_empty());
     }
 
     #[test]
     fn a_federated_session_brings_its_address_and_profile() {
         let folder = tempfile::tempdir().unwrap();
         let mut store = Store::open(folder.path()).unwrap();
-        let id = store
-            .change(|w| w.add_federated(federated("Shop")))
-            .unwrap();
-        store
-            .change(|w| w.add_federated(federated("Data")))
-            .unwrap();
+        let id = store.change(|w| w.add_draft(federated("Shop"))).unwrap();
+        store.change(|w| w.add_draft(federated("Data"))).unwrap();
         let again = Store::open(folder.path()).unwrap();
         let workspace = again.workspace();
         assert_eq!(workspace, store.workspace());
@@ -749,23 +916,29 @@ mod tests {
     fn a_wrong_federated_session_changes_nothing() {
         let folder = tempfile::tempdir().unwrap();
         let mut store = Store::open(folder.path()).unwrap();
-        let id = store
-            .change(|w| w.add_federated(federated("Shop")))
-            .unwrap();
+        let id = store.change(|w| w.add_draft(federated("Shop"))).unwrap();
         let before = store.workspace().clone();
         for wrong in [
-            |f: &mut Federated| f.alias = " ".into(),
-            |f: &mut Federated| f.region = "eu west".into(),
-            |f: &mut Federated| f.url = "http://login.example.com".into(),
-            |f: &mut Federated| f.role_arn = "Developer".into(),
-            |f: &mut Federated| f.provider_arn = f.provider_arn.replace("1111", "2222"),
+            |d: &mut Draft, _: [&mut String; 3]| d.alias = " ".into(),
+            |d: &mut Draft, _: [&mut String; 3]| d.region = "eu west".into(),
+            |_: &mut Draft, [url, ..]: [&mut String; 3]| *url = "http://login.example.com".into(),
+            |_: &mut Draft, [_, role, _]: [&mut String; 3]| *role = "Developer".into(),
+            |_: &mut Draft, [.., p]: [&mut String; 3]| *p = p.replace("1111", "2222"),
         ] {
-            let mut new = federated("New");
+            let mut new = federated_at("New", "https://other.example.com");
             new.profile = name("new");
-            new.url = "https://other.example.com".into();
-            wrong(&mut new);
-            assert!(store.change(|w| w.add_federated(new.clone())).is_err());
-            assert!(store.change(|w| w.edit_federated(id, new)).is_err());
+            let mut access = new.access.clone();
+            if let Access::Federated {
+                url,
+                role_arn,
+                provider_arn,
+            } = &mut access
+            {
+                wrong(&mut new, [url, role_arn, provider_arn]);
+            }
+            new.access = access;
+            assert!(store.change(|w| w.add_draft(new.clone())).is_err());
+            assert!(store.change(|w| w.edit_with_draft(id, new)).is_err());
             assert_eq!(store.workspace(), &before);
         }
     }
@@ -773,14 +946,13 @@ mod tests {
     #[test]
     fn a_federated_session_is_edited() {
         let mut workspace = Workspace::default();
-        let id = workspace.add_federated(federated("Shop")).unwrap();
+        let id = workspace.add_draft(federated("Shop")).unwrap();
         let mut session = workspace.session(id).unwrap().clone();
         session.pinned = true;
         workspace.change_session(session).unwrap();
-        let mut new = federated("Shop Production");
-        new.url = "https://other.example.com".into();
+        let mut new = federated_at("Shop Production", "https://other.example.com");
         new.profile = name("shop-prod");
-        workspace.edit_federated(id, new).unwrap();
+        workspace.edit_with_draft(id, new).unwrap();
         let session = workspace.session(id).unwrap();
         assert!(session.pinned);
         assert_eq!(session.alias, "Shop Production");
@@ -789,13 +961,13 @@ mod tests {
         assert!(workspace.is_sound());
 
         let other = add(&mut workspace, "CI", "default");
-        assert!(workspace.edit_federated(other, federated("CI")).is_err());
+        assert!(workspace.edit_with_draft(other, federated("CI")).is_err());
     }
 
     #[test]
     fn an_address_is_edited_and_deleted() {
         let mut workspace = Workspace::default();
-        let session = workspace.add_federated(federated("Shop")).unwrap();
+        let session = workspace.add_draft(federated("Shop")).unwrap();
         let used = workspace.addresses()[0].id();
         let other = workspace.add_address("https://sso.example.org/").unwrap();
         assert!(workspace.add_address(URL).is_err());
@@ -833,9 +1005,7 @@ mod tests {
         assert!(store.workspace().addresses().is_empty());
 
         // One that is there twice is not.
-        store
-            .change(|w| w.add_federated(federated("Shop")))
-            .unwrap();
+        store.change(|w| w.add_draft(federated("Shop"))).unwrap();
         let saved = store.workspace().clone();
         let mut twice = saved.clone();
         twice.addresses.push(twice.addresses[0].clone());

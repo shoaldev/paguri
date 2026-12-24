@@ -102,7 +102,7 @@ impl MainWindow {
                 18.,
                 act(|v, id, _, _| v.toggle_pin(id)),
             ))
-            .when(session.address().is_some(), |d| {
+            .when(session.integration().is_none(), |d| {
                 let edit = act(|v, id, window, cx| v.open_session_form(Some(id), window, cx));
                 d.child(icon_button("edit", "Edit Session", Icon::Edit, 18., edit))
             })

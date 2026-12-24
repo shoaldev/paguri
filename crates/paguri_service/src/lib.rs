@@ -2,6 +2,9 @@
 
 mod addresses;
 pub mod browser;
+mod codes;
+mod forms;
+pub mod iam;
 mod integrations;
 pub mod keychain;
 pub mod saml;
@@ -18,20 +21,23 @@ use std::time::SystemTime;
 use paguri_core::address::{Address, AddressId};
 use paguri_core::aws_files::{Agreement, Paths, Question};
 use paguri_core::integration::{Integration, IntegrationId};
-use paguri_core::keys::Keys;
+use paguri_core::keys::{AccessKeys, Keys};
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{Federated, LoginRole, Session, SessionId, SessionKind, State};
+use paguri_core::session::{Draft, LoginRole, Session, SessionId, SessionKind, State};
 use paguri_core::workspace::{Store, Workspace};
+use secrecy::SecretString;
 use tokio::sync::mpsc;
 
 pub use paguri_aws::{Code, Error as AwsError};
 pub use sessions::Runner;
 
+use crate::iam::Iam;
 use crate::saml::Saml;
 use crate::sso::Sso;
 
 pub type KeysFuture = Pin<Box<dyn Future<Output = Result<Keys, Error>> + Send>>;
-/// Gets keys for a session: `sso::Sso::source` in `saml::Saml::source`, or what a test answers.
+/// Gets keys for a session: `sso::Sso::source` in `saml::Saml::source` in `iam::Iam::source`, or what
+/// a test answers.
 pub type Source = Arc<dyn Fn(&Workspace, Session) -> KeysFuture + Send + Sync>;
 
 pub struct Config {
@@ -43,6 +49,8 @@ pub struct Config {
     pub sso: Sso,
     /// Logs in on the pages of companies.
     pub saml: Saml,
+    /// Keeps the keys of IAM users.
+    pub iam: Iam,
     /// The clock of the system; tests pass their own.
     pub now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
@@ -74,12 +82,35 @@ pub enum Command {
         profile: ProfileName,
         region: String,
     },
-    /// Adds its address and its profile if they are new.
-    AddFederated(Federated),
-    EditFederated {
-        session: SessionId,
-        new: Federated,
+    /// Adds its address and its profile if they are new. Answers with `Event::Saved`.
+    CreateSession {
+        draft: Draft,
+        /// Of an IAM User, and only of one.
+        keys: Option<AccessKeys>,
     },
+    /// Answers with `Event::Saved`.
+    EditSession {
+        session: SessionId,
+        draft: Draft,
+        /// None: those that are kept.
+        keys: Option<AccessKeys>,
+    },
+    /// Gets keys for the draft and drops them. Answers with `Event::Tested`.
+    TestSession {
+        session: SessionId,
+        draft: Draft,
+        keys: Option<AccessKeys>,
+    },
+    CancelTest,
+    /// Six digits, for the IAM User that `Snapshot::code` names.
+    ConfirmCode {
+        session: SessionId,
+        code: SecretString,
+    },
+    /// The sessions that wait for this code are inactive.
+    CancelCode,
+    /// After `Event::CodeNeeded`: asks for the code of the IAM User.
+    EnterCode(SessionId),
     /// One of those that the login includes; then starts the session.
     UseRole {
         session: SessionId,
@@ -106,6 +137,7 @@ pub enum Command {
         session: SessionId,
         profile: ProfileName,
     },
+    /// With the chained sessions that start from it.
     DeleteSession(SessionId),
     AddProfile(ProfileName),
     RenameProfile {
@@ -157,6 +189,22 @@ pub enum Event {
         ends_at: SystemTime,
         sessions: Vec<SessionId>,
     },
+    /// The keys of the IAM User end, and only a code gives new ones. Once until the next code.
+    CodeNeeded {
+        session: SessionId,
+        /// Of the first keys.
+        ends_at: SystemTime,
+        /// The active ones.
+        sessions: Vec<SessionId>,
+    },
+    /// AWS took a code of this IAM User.
+    CodeAccepted(SessionId),
+    /// The workspace and the keychain have what was in the form.
+    Saved(SessionId),
+    Tested {
+        session: SessionId,
+        result: Result<Passed, Error>,
+    },
     /// The login does not include the role of the session, but these.
     ChooseRole {
         session: SessionId,
@@ -178,8 +226,15 @@ pub enum About {
     /// It was not added.
     NewIntegration,
     Address(AddressId),
-    /// A federated session was not added or edited.
+    /// The session was not created or edited.
     SessionForm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passed {
+    Whole,
+    /// The access keys work; the code of the MFA device was not asked for.
+    WithoutCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +270,16 @@ pub struct LoginWindow {
     pub getting: bool,
 }
 
+/// The MFA code that sessions wait for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskedCode {
+    /// The IAM User.
+    pub session: SessionId,
+    /// How many codes were refused.
+    pub refused: u32,
+    pub checking: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub addresses: Vec<(Address, Link)>,
@@ -222,6 +287,7 @@ pub struct Snapshot {
     pub window: Option<LoginWindow>,
     pub integrations: Vec<(Integration, Link)>,
     pub login: Option<Waiting>,
+    pub code: Option<AskedCode>,
     pub sessions: Vec<(Session, State)>,
     pub profiles: Vec<ProfileName>,
     pub default_region: String,
@@ -248,6 +314,14 @@ pub enum Error {
     NoRole,
     #[error("Your login does not include the role of this session")]
     OtherRoles(Vec<LoginRole>),
+    #[error("An MFA code is needed")]
+    CodeNeeded,
+    #[error("Edit the session and fill in the access keys")]
+    NoAccessKeys,
+    #[error("The session it starts from is not allowed any more")]
+    AssumerRefused,
+    #[error("The login of the session it starts from does not include its role")]
+    AssumerLacksRole,
     #[error("The keys ended and there were no new ones")]
     KeysEnded,
     #[error("Another program changed the keys of the profile {0}")]
@@ -274,15 +348,20 @@ impl Error {
         use paguri_aws::Error as Aws;
         use paguri_core::Error as Core;
         match self {
-            Self::Aws(Aws::NotSignedIn | Aws::TimedOut) | Self::LoginNotFinished => {
-                Kind::NotSignedIn
-            }
-            Self::Aws(Aws::AccessDenied | Aws::LoginRefused)
+            Self::Aws(Aws::NotSignedIn | Aws::TimedOut)
+            | Self::LoginNotFinished
+            | Self::CodeNeeded => Kind::NotSignedIn,
+            Self::Aws(
+                Aws::AccessDenied | Aws::LoginRefused | Aws::KeysRefused | Aws::RoleRefused,
+            )
             | Self::NoRole
+            | Self::AssumerRefused
+            | Self::AssumerLacksRole
             | Self::OtherRoles(_) => Kind::AccessDenied,
             Self::Aws(Aws::NoNetwork) => Kind::NoNetwork,
             Self::Aws(Aws::SlowedDown) => Kind::SlowedDown,
-            Self::Aws(Aws::WrongInput(_) | Aws::LoginTooOld | Aws::RegionOff)
+            Self::Aws(Aws::WrongInput(_) | Aws::LoginTooOld | Aws::RegionOff | Aws::WrongCode)
+            | Self::NoAccessKeys
             | Self::Core(Core::WrongInput(_) | Core::AddressInUse { .. }) => Kind::WrongInput,
             Self::KeychainUnavailable => Kind::KeychainUnavailable,
             Self::EntryChanged(_)
@@ -308,7 +387,7 @@ impl Error {
         ) || matches!(
             self,
             // The browser is being updated, or the window will be closed.
-            Self::LoginNotFinished | Self::NoBrowser | Self::LoginWindowOpen
+            Self::LoginNotFinished | Self::NoBrowser | Self::LoginWindowOpen | Self::CodeNeeded
         )
     }
 }

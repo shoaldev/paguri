@@ -7,6 +7,9 @@ use crate::integration::IntegrationId;
 use crate::profile::ProfileName;
 use crate::{Error, Result};
 
+/// Of the session of a role.
+const LONGEST_NAME: usize = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SessionId(pub(crate) u64);
@@ -17,7 +20,7 @@ impl SessionId {
     }
 }
 
-/// How the keys are obtained. 007 adds what the last two need.
+/// How the keys are obtained.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionKind {
@@ -31,8 +34,53 @@ pub enum SessionKind {
         role_arn: String,
         provider_arn: String,
     },
-    IamRoleChained,
-    IamUser,
+    IamRoleChained {
+        assumer: Assumer,
+        role_arn: String,
+        /// None: `role_session_name` makes one at each start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role_session_name: Option<String>,
+    },
+    /// Its access keys are in the keychain.
+    IamUser {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mfa_device: Option<String>,
+    },
+}
+
+/// Whose keys assume the role of a chained session.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Assumer {
+    /// Not the number of its session: a logout and a sync give it another one (007, research R2).
+    Role {
+        integration: IntegrationId,
+        account_id: String,
+        role: String,
+    },
+    /// Federated or an IAM User.
+    Session(SessionId),
+}
+
+impl Assumer {
+    /// None for a chained session, which cannot be one.
+    pub fn of(session: &Session) -> Option<Self> {
+        match &session.kind {
+            SessionKind::SingleSignOn {
+                integration,
+                account_id,
+                role,
+            } => Some(Self::Role {
+                integration: *integration,
+                account_id: account_id.clone(),
+                role: role.clone(),
+            }),
+            SessionKind::Federated { .. } | SessionKind::IamUser { .. } => {
+                Some(Self::Session(session.id))
+            }
+            SessionKind::IamRoleChained { .. } => None,
+        }
+    }
 }
 
 /// A role that a login on the page of a company allows.
@@ -42,16 +90,32 @@ pub struct LoginRole {
     pub provider_arn: String,
 }
 
-/// What the person fills in for IAM Role Federated.
+/// What the person fills in for a session, without secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Federated {
+pub struct Draft {
     pub alias: String,
     pub profile: ProfileName,
     pub region: String,
-    /// The SAML 2.0 Url.
-    pub url: String,
-    pub role_arn: String,
-    pub provider_arn: String,
+    pub access: Access,
+}
+
+/// By access method. A text that may be missing is empty then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Access {
+    Federated {
+        /// The SAML 2.0 Url.
+        url: String,
+        role_arn: String,
+        provider_arn: String,
+    },
+    Chained {
+        assumer: Assumer,
+        role_arn: String,
+        role_session_name: String,
+    },
+    User {
+        mfa_device: String,
+    },
 }
 
 /// Not saved: every session is inactive when the app starts.
@@ -95,35 +159,72 @@ impl Session {
         }
     }
 
+    /// None for one that is not chained.
+    pub fn assumer(&self) -> Option<&Assumer> {
+        match &self.kind {
+            SessionKind::IamRoleChained { assumer, .. } => Some(assumer),
+            _ => None,
+        }
+    }
+
+    /// Whether a role of the integration is its assumer.
+    pub fn starts_from(&self, id: IntegrationId) -> bool {
+        matches!(self.assumer(), Some(Assumer::Role { integration, .. }) if *integration == id)
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
         check_alias(&self.alias)?;
-        if let SessionKind::Federated {
-            role_arn,
-            provider_arn,
-            ..
-        } = &self.kind
-        {
-            check_role(role_arn)?;
-            check_provider(provider_arn)?;
-            if account_of(role_arn) != account_of(provider_arn) {
-                return Err(Error::WrongInput(
-                    "The role and the identity provider must be in the same account",
-                ));
+        match &self.kind {
+            SessionKind::Federated {
+                role_arn,
+                provider_arn,
+                ..
+            } => {
+                check_role(role_arn)?;
+                check_provider(provider_arn)?;
+                if account_of(role_arn) != account_of(provider_arn) {
+                    return Err(Error::WrongInput(
+                        "The role and the identity provider must be in the same account",
+                    ));
+                }
             }
-        }
-        if let SessionKind::SingleSignOn {
-            account_id, role, ..
-        } = &self.kind
-        {
-            if account_id.len() != 12 || !account_id.chars().all(|c| c.is_ascii_digit()) {
-                return Err(Error::WrongInput("An account number has 12 digits"));
+            SessionKind::SingleSignOn {
+                account_id, role, ..
+            } => check_account_role(account_id, role)?,
+            SessionKind::IamRoleChained {
+                assumer,
+                role_arn,
+                role_session_name,
+            } => {
+                check_role(role_arn)?;
+                if let Some(name) = role_session_name {
+                    check_session_name(name)?;
+                }
+                if let Assumer::Role {
+                    account_id, role, ..
+                } = assumer
+                {
+                    check_account_role(account_id, role)?;
+                }
             }
-            if role.trim().is_empty() || role.contains(char::is_control) {
-                return Err(Error::WrongInput("A session needs a role"));
+            SessionKind::IamUser { mfa_device } => {
+                if let Some(device) = mfa_device {
+                    check_mfa_device(device)?;
+                }
             }
         }
         check_region(&self.region)
     }
+}
+
+fn check_account_role(account_id: &str, role: &str) -> Result<()> {
+    if account_id.len() != 12 || !account_id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(Error::WrongInput("An account number has 12 digits"));
+    }
+    if role.trim().is_empty() || role.contains(char::is_control) {
+        return Err(Error::WrongInput("A session needs a role"));
+    }
+    Ok(())
 }
 
 pub fn check_alias(alias: &str) -> Result<()> {
@@ -143,6 +244,49 @@ pub fn check_role(arn: &str) -> Result<()> {
 pub fn check_provider(arn: &str) -> Result<()> {
     if name_in(arn, "saml-provider").is_none() {
         return Err(Error::WrongInput("Identity Provider is not valid"));
+    }
+    Ok(())
+}
+
+/// What AWS accepts as the name of a session of a role.
+fn in_session_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_+=,.@-".contains(c)
+}
+
+pub fn check_session_name(name: &str) -> Result<()> {
+    if !(2..=LONGEST_NAME).contains(&name.len()) || !name.chars().all(in_session_name) {
+        return Err(Error::WrongInput(
+            "Use 2 to 64 letters, digits and _ + = , . @ -",
+        ));
+    }
+    Ok(())
+}
+
+/// For a chained session without a name: says Paguri and the user of the computer.
+pub fn role_session_name(user: &str) -> String {
+    let user = user.trim().chars().take(LONGEST_NAME);
+    let user: String = user
+        .map(|c| if in_session_name(c) { c } else { '-' })
+        .collect();
+    if user.is_empty() {
+        return "paguri".into();
+    }
+    let mut name = format!("paguri-{user}");
+    name.truncate(LONGEST_NAME);
+    name
+}
+
+/// The ARN of a virtual device, or the serial number of one that is held in the hand. Not a
+/// security key: it has no code of six digits.
+pub fn check_mfa_device(device: &str) -> Result<()> {
+    let in_serial = |c: char| c.is_ascii_alphanumeric() || "_+=/:,.@-".contains(c);
+    let is_right = if device.starts_with("arn:") {
+        name_in(device, "mfa").is_some()
+    } else {
+        (9..=256).contains(&device.len()) && device.chars().all(in_serial)
+    };
+    if !is_right {
+        return Err(Error::WrongInput("Mfa Device is not valid"));
     }
     Ok(())
 }
@@ -190,7 +334,7 @@ mod tests {
         Session {
             id: SessionId(1),
             alias: alias.into(),
-            kind: SessionKind::IamUser,
+            kind: SessionKind::IamUser { mfa_device: None },
             profile: ProfileName::default(),
             region: region.into(),
             pinned: false,
@@ -264,6 +408,75 @@ mod tests {
             role,
             "arn:aws:iam::444455556666:saml-provider/Example"
         ));
+    }
+
+    #[test]
+    fn a_device_is_an_arn_or_a_serial_number() {
+        for right in [
+            "arn:aws:iam::111122223333:mfa/ada",
+            "arn:aws:iam::111122223333:mfa/team/ada",
+            "GAHT12345678",
+        ] {
+            assert!(check_mfa_device(right).is_ok(), "{right}");
+        }
+        for wrong in [
+            "",
+            "GAHT1234",
+            "GAHT 12345678",
+            "arn:aws:iam::111122223333:mfa/",
+            "arn:aws:iam::1111:mfa/ada",
+            "arn:aws:iam::111122223333:user/ada",
+            "arn:aws:iam::111122223333:u2f/user/ada/key",
+            &"1".repeat(257),
+        ] {
+            assert!(check_mfa_device(wrong).is_err(), "{wrong}");
+            let mut session = session("CI", "eu-west-1");
+            session.kind = SessionKind::IamUser {
+                mfa_device: Some(wrong.into()),
+            };
+            assert!(session.check().is_err());
+        }
+    }
+
+    #[test]
+    fn a_chained_session_needs_a_role_and_a_right_name() {
+        let check = |role_arn: &str, name: Option<&str>, account_id: &str| {
+            let mut session = session("Billing", "eu-west-1");
+            session.kind = SessionKind::IamRoleChained {
+                assumer: Assumer::Role {
+                    integration: IntegrationId(1),
+                    account_id: account_id.into(),
+                    role: "ReadOnlyAccess".into(),
+                },
+                role_arn: role_arn.into(),
+                role_session_name: name.map(Into::into),
+            };
+            session.check().is_ok()
+        };
+        let (role, account) = ("arn:aws:iam::444455556666:role/Audit", "111122223333");
+        assert!(check(role, None, account));
+        assert!(check(role, Some("a_b+c=d,e.f@g-h"), account));
+        assert!(!check("Audit", None, account));
+        assert!(!check(role, None, "1111"));
+        for wrong in ["", "a", "a b", "é-é", "a/b", &"a".repeat(65)] {
+            assert!(!check(role, Some(wrong), account), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_made_that_aws_accepts() {
+        for (user, expected) in [
+            ("ada", "paguri-ada"),
+            ("Ada Lovelace", "paguri-Ada-Lovelace"),
+            ("Đạt", "paguri---t"),
+            ("", "paguri"),
+            (" ", "paguri"),
+        ] {
+            assert_eq!(role_session_name(user), expected);
+        }
+        let long = role_session_name(&"a".repeat(200));
+        assert_eq!(long.len(), 64);
+        assert!(check_session_name(&long).is_ok());
     }
 
     #[test]

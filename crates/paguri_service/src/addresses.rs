@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use paguri_aws::LoginResponse;
 use paguri_core::address::{Address, AddressId};
-use paguri_core::session::{LoginRole, Session, SessionId, SessionKind};
+use paguri_core::session::{LoginRole, SessionId, SessionKind};
 
 use crate::browser::Closed;
 use crate::integrations::{Answer, Owner, Task};
@@ -133,7 +133,7 @@ impl Runner {
                 let Some((Owner::Address(id), _)) = self.integrations.end_attempt(request) else {
                     return;
                 };
-                self.give_up_starts(Place::Address(id));
+                self.give_up_starts(&Place::Address(id));
                 self.fail(About::Address(id), error);
                 self.next_login();
             }
@@ -148,7 +148,7 @@ impl Runner {
         match result {
             Ok(response) => self.logged_in_with(id, response),
             Err(error) => {
-                self.give_up_starts(Place::Address(id));
+                self.give_up_starts(&Place::Address(id));
                 if error == Error::LoginNotFinished {
                     self.note_login(id, false);
                 }
@@ -166,21 +166,30 @@ impl Runner {
         *self.addresses.numbers.entry(id).or_default() += 1;
         self.addresses.stopped.remove(&id);
         self.login_works(id);
-        let mut waiting = self.waiting_for(Place::Address(id));
+        let mut waiting = self.waiting_for(&Place::Address(id));
         waiting.sort_unstable();
         if let Some(first) = waiting.first()
             && let Some(Run::Pending { session, .. }) = self.runs.get(first)
         {
             let (session, saml) = (session.clone(), self.config.saml.clone());
-            let of_session = session.clone();
-            let keys = Box::pin(async move { saml.keys(&of_session, response).await });
+            let (iam, of_session) = (self.config.iam.clone(), session.clone());
+            let assumer = self.store.workspace().assumer_of(&session);
+            let keys = Box::pin(async move {
+                match assumer {
+                    None => saml.keys(&of_session, response).await,
+                    Some(assumer) => {
+                        let keys = saml.keys(&assumer, response).await;
+                        iam.assume(&of_session, keys).await
+                    }
+                }
+            });
             let asked = self.wait_for_keys(&session, keys);
             if let Some(Run::Pending { request, .. }) = self.runs.get_mut(first) {
                 *request = Some(asked);
             }
         }
-        self.ask_after_login(Place::Address(id));
-        self.renew_failed_ones(id);
+        self.ask_after_login(&Place::Address(id));
+        self.renew_failed_ones(&Place::Address(id));
     }
 
     /// Also seen by a renewal that worked.
@@ -195,7 +204,7 @@ impl Runner {
         if !self.addresses.needed.insert(id) {
             return;
         }
-        let sessions = self.active_of(Place::Address(id));
+        let sessions = self.active_of(&Place::Address(id));
         let ends = sessions.iter().filter_map(|s| self.ends_at(*s));
         if let Some(ends_at) = ends.min() {
             self.send(Event::LoginNeeded {
@@ -233,11 +242,7 @@ impl Runner {
     }
 
     pub(crate) fn log_out_of(&mut self, id: AddressId) {
-        let sessions = self.store.workspace().sessions().iter();
-        let sessions = sessions.filter(|s| s.address() == Some(id));
-        for session in sessions.map(Session::id).collect::<Vec<_>>() {
-            self.stop(session);
-        }
+        self.stop_all_of(&Place::Address(id));
         self.leave(id, Then::LogOut);
     }
 
@@ -266,7 +271,7 @@ impl Runner {
             return;
         }
         self.integrations.forget_owner(&Owner::Address(id));
-        self.give_up_starts(Place::Address(id));
+        self.give_up_starts(&Place::Address(id));
         let request = self.next_request();
         let forget = self.config.saml.forget(id);
         let task = self.spawn(async move { Answer::Forgotten(id, request, forget.await) });
@@ -296,7 +301,7 @@ impl Runner {
         match then {
             Then::LogOut => self.note_login(id, false),
             Then::Edit(url) => {
-                let active = self.active_of(Place::Address(id));
+                let active = self.active_of(&Place::Address(id));
                 self.change_and_restart(active, |w| w.edit_address(id, &url));
             }
             Then::Delete => {

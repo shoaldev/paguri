@@ -74,6 +74,7 @@ impl App {
             }),
             sso: common::Aws::new(0, false).sso(),
             saml: common::saml(),
+            iam: common::iam(),
             now: Arc::new(move || start.0 + start.1.elapsed() + *ahead.lock().unwrap()),
         };
         let (commands, runner) = prepare(config).unwrap();
@@ -174,7 +175,7 @@ impl App {
         }
         self.send(Command::AddSession {
             alias: alias.into(),
-            kind: SessionKind::IamUser,
+            kind: SessionKind::IamUser { mfa_device: None },
             profile: name(profile),
             region: "eu-west-1".into(),
         });
@@ -419,7 +420,7 @@ async fn two(app: &mut App) -> (SessionId, SessionId) {
     let first = app.add("ReadOnly", "p").await;
     app.send(Command::AddSession {
         alias: "Administrator".into(),
-        kind: SessionKind::IamUser,
+        kind: SessionKind::IamUser { mfa_device: None },
         profile: name("p"),
         region: "eu-west-1".into(),
     });
@@ -740,6 +741,7 @@ async fn a_newer_workspace_starts_nothing() {
         source: Arc::new(|_, _| Box::pin(async { Err(network()) })),
         sso: common::Aws::new(0, false).sso(),
         saml: common::saml(),
+        iam: common::iam(),
         now: Arc::new(SystemTime::now),
     };
     let error = prepare(config).err().unwrap();
@@ -766,6 +768,7 @@ fn shutting_down_stops_every_session() {
         }),
         sso: common::Aws::new(0, false).sso(),
         saml: common::saml(),
+        iam: common::iam(),
         now: Arc::new(SystemTime::now),
     })
     .unwrap();
@@ -774,7 +777,7 @@ fn shutting_down_stops_every_session() {
         service.commands().send(Command::AddProfile(name(profile)));
         service.commands().send(Command::AddSession {
             alias: profile.into(),
-            kind: SessionKind::IamUser,
+            kind: SessionKind::IamUser { mfa_device: None },
             profile: name(profile),
             region: "eu-west-1".into(),
         });

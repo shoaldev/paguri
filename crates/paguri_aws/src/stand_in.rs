@@ -23,6 +23,8 @@ pub struct Request {
     pub body: String,
     pub access_token: Option<String>,
     pub user_agent: String,
+    /// The ID of the key.
+    pub signed_by: Option<String>,
 }
 
 pub enum Answer {
@@ -57,11 +59,15 @@ impl HttpConnector for StandIn {
     fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
         let header = |name| request.headers().get(name).map(str::to_owned);
         let body = request.body().bytes().unwrap_or_default();
+        let signature = header("authorization").unwrap_or_default();
+        let signed_by = signature.split_once("Credential=").map(|(_, rest)| rest);
+        let signed_by = signed_by.and_then(|rest| rest.split('/').next());
         let answer = (self.0)(Request {
             url: request.uri().to_owned(),
             body: String::from_utf8_lossy(body).into_owned(),
             access_token: header("x-amz-sso_bearer_token"),
             user_agent: header("x-amz-user-agent").unwrap_or_default(),
+            signed_by: signed_by.map(str::to_owned),
         });
         HttpConnectorFuture::new(async move {
             let (status, error, body) = match answer.await {

@@ -9,7 +9,7 @@ use std::time::Duration;
 use paguri_core::address::AddressId;
 use paguri_core::aws_files::{Agreement, Paths};
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{Federated, SessionId, State};
+use paguri_core::session::{Access, Draft, SessionId, State};
 use paguri_service::browser::Closed;
 use paguri_service::{
     About, Command, Commands, Config, Error, Event, Link, LoginWindow, Snapshot, prepare,
@@ -21,15 +21,20 @@ use common::{Aws, Company, HOUR, PAGE, role};
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
 
-fn form(alias: &str, profile: &str) -> Federated {
-    let role = role("Developer");
-    Federated {
+fn form(alias: &str, profile: &str) -> Draft {
+    with_role(alias, profile, role("Developer").role_arn)
+}
+
+fn with_role(alias: &str, profile: &str, role_arn: String) -> Draft {
+    Draft {
         alias: alias.into(),
         profile: ProfileName::new(profile).unwrap(),
         region: "ap-southeast-1".into(),
-        url: PAGE.into(),
-        role_arn: role.role_arn,
-        provider_arn: role.provider_arn,
+        access: Access::Federated {
+            url: PAGE.into(),
+            role_arn,
+            provider_arn: role("Developer").provider_arn,
+        },
     }
 }
 
@@ -51,8 +56,9 @@ impl App {
         let aws = Aws::new(HOUR, true);
         let company = Company::new(&aws);
         let mut app = Self::open(aws, company, tempfile::tempdir().unwrap()).await;
-        app.send(Command::AddFederated(form("Shop", "shop")));
-        app.send(Command::AddFederated(form("Data", "data")));
+        for draft in [form("Shop", "shop"), form("Data", "data")] {
+            app.send(Command::CreateSession { draft, keys: None });
+        }
         app.until(|s| s.sessions.len() == 2).await;
         app
     }
@@ -68,6 +74,7 @@ impl App {
             source: saml.source(sso.source()),
             sso,
             saml,
+            iam: common::iam(),
             now: Arc::new(move || clock.now()),
         };
         let (commands, runner) = prepare(config).unwrap();
@@ -133,7 +140,8 @@ impl App {
     async fn until(&mut self, wanted: impl Fn(&Snapshot) -> bool) {
         while !wanted(&self.now) {
             let event = self.event().await;
-            assert!(matches!(event, Event::Changed(_)), "{event:?}");
+            let expected = matches!(event, Event::Changed(_) | Event::Saved(_));
+            assert!(expected, "{event:?}");
         }
     }
 
@@ -141,7 +149,7 @@ impl App {
     async fn other(&mut self) -> Event {
         loop {
             match self.event().await {
-                Event::Changed(_) => {}
+                Event::Changed(_) | Event::Saved(_) => {}
                 other => return other,
             }
         }
@@ -164,6 +172,7 @@ impl App {
             let event = event.unwrap();
             match event {
                 Event::Changed(snapshot) => self.now = snapshot,
+                Event::Saved(_) => {}
                 other => panic!("{other:?}"),
             }
         }
@@ -349,21 +358,22 @@ async fn an_edited_session_restarts_unless_only_its_name_changed() {
     let mut app = App::active().await;
     let session = app.id("Shop");
     let before = app.company.page().silent;
-    let mut new = form("Shop Production", "shop");
-    app.send(Command::EditFederated {
+    let new = form("Shop Production", "shop");
+    app.send(Command::EditSession {
         session,
-        new: new.clone(),
+        draft: new,
+        keys: None,
     });
     app.until(|s| s.sessions[0].0.alias == "Shop Production")
         .await;
     app.quiet(MINUTE).await;
     assert_eq!(app.company.page().silent, before);
 
-    new.profile = ProfileName::new("shop-prod").unwrap();
-    new.role_arn = role("ReadOnly").role_arn;
-    app.send(Command::EditFederated {
+    let new = with_role("Shop Production", "shop-prod", role("ReadOnly").role_arn);
+    app.send(Command::EditSession {
         session,
-        new: new.clone(),
+        draft: new,
+        keys: None,
     });
     app.state("Shop Production", State::Pending).await;
     app.state("Shop Production", State::Active).await;
@@ -379,8 +389,12 @@ async fn an_edited_session_restarts_unless_only_its_name_changed() {
             .contains("ReadOnly")
     );
 
-    new.role_arn = "ReadOnly".into();
-    app.send(Command::EditFederated { session, new });
+    let new = with_role("Shop Production", "shop-prod", "ReadOnly".into());
+    app.send(Command::EditSession {
+        session,
+        draft: new,
+        keys: None,
+    });
     let Event::Failed { about, .. } = app.other().await else {
         panic!()
     };

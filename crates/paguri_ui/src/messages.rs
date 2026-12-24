@@ -6,7 +6,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, WeakEntity,
+    App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, WeakEntity,
     Window, div, px,
 };
 use jiff::ZonedDateTime;
@@ -14,8 +14,8 @@ use paguri_core::address::AddressId;
 use paguri_core::integration::IntegrationId;
 use paguri_core::list::Column;
 use paguri_core::profile::ProfileName;
-use paguri_core::session::Session;
-use paguri_service::{AwsError as Aws, Error, Kind, Step};
+use paguri_core::session::{Session, SessionId};
+use paguri_service::{AwsError as Aws, Error, Kind, Passed, Step};
 
 use crate::assets::{Icon, icon};
 use crate::theme::{self, TextSize as _, color};
@@ -29,8 +29,18 @@ pub struct Message {
     pub stays: bool,
     pub title: String,
     pub text: String,
-    /// Offers to log in: the number of the integration or the address.
-    pub log_in: Option<u64>,
+    /// A button, and the number of the integration, the address or the IAM User that it is for.
+    pub offers: Option<(&'static str, u64)>,
+}
+
+const LOG_IN: &str = "Log in";
+pub const ENTER_CODE: &str = "Enter code";
+
+/// The assumer of a chained session.
+pub struct StartsFrom {
+    pub name: String,
+    /// An IAM User with an MFA device.
+    pub has_device: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +48,7 @@ pub enum Level {
     Error,
     Warning,
     Information,
+    Success,
 }
 
 impl Message {
@@ -48,13 +59,13 @@ impl Message {
             stays: level == Level::Error,
             title,
             text: text.into(),
-            log_in: None,
+            offers: None,
         }
     }
 
-    fn with_log_in(mut self, number: u64) -> Self {
+    fn offering(mut self, button: &'static str, number: u64) -> Self {
         self.stays = true;
-        self.log_in = Some(number);
+        self.offers = Some((button, number));
         self
     }
 }
@@ -83,7 +94,7 @@ pub fn local_time(time: SystemTime) -> String {
 pub fn login_ends(id: IntegrationId, alias: &str, time: &str, active: usize) -> Message {
     let title = titled(Some(alias), &format!("login ends at {time}"));
     let text = format!("{} will stop.", sessions(active, "active "));
-    Message::new(Level::Warning, title, text).with_log_in(id.number())
+    Message::new(Level::Warning, title, text).offering(LOG_IN, id.number())
 }
 
 pub fn login_ended(id: IntegrationId, alias: &str, stopped: usize) -> Message {
@@ -91,7 +102,8 @@ pub fn login_ended(id: IntegrationId, alias: &str, stopped: usize) -> Message {
         "{} stopped. Start one to log in again.",
         sessions(stopped, "")
     );
-    Message::new(Level::Warning, titled(Some(alias), "login ended"), text).with_log_in(id.number())
+    Message::new(Level::Warning, titled(Some(alias), "login ended"), text)
+        .offering(LOG_IN, id.number())
 }
 
 /// The company wants the person before the keys end.
@@ -99,7 +111,38 @@ pub fn login_needed(id: AddressId, active: &[&str], ends_at: SystemTime) -> Mess
     let work = if active.len() == 1 { "works" } else { "work" };
     let text = format!("{} {work} until {}.", names(active), local_time(ends_at));
     let title = "Your company wants you to log in again".into();
-    Message::new(Level::Warning, title, text).with_log_in(id.number())
+    Message::new(Level::Warning, title, text).offering(LOG_IN, id.number())
+}
+
+/// Only the person has the code, and the keys end.
+pub fn code_needed(id: SessionId, user: &str, active: &[&str], ends_at: SystemTime) -> Message {
+    let work = if active.len() == 1 { "works" } else { "work" };
+    let text = format!("{} {work} until {}.", names(active), local_time(ends_at));
+    let title = format!("{user} needs a new MFA code");
+    Message::new(Level::Warning, title, text).offering(ENTER_CODE, id.number())
+}
+
+/// What a test in the form of a session said. `alias`: of that session.
+pub fn tested(
+    alias: &str,
+    assumer: Option<&StartsFrom>,
+    result: &Result<Passed, Error>,
+) -> Message {
+    let who = assumer.map_or(alias, |a| &a.name);
+    let passed = |text| Message::new(Level::Success, "Test passed".into(), text);
+    let first = |title: &str| {
+        let text = format!("Start {who}, then test again.");
+        Message::new(Level::Warning, title.into(), text)
+    };
+    match result {
+        Ok(Passed::Whole) => passed("Credentials can be generated. None were saved."),
+        Ok(Passed::WithoutCode) => {
+            passed("The access keys work. The MFA code is asked for when the session starts.")
+        }
+        Err(Error::CodeNeeded) => first("MFA code needed"),
+        Err(error) if error.kind() == Kind::NotSignedIn => first("Log in first"),
+        Err(error) => failed(None, assumer, false, error),
+    }
 }
 
 pub fn no_roles(alias: &str) -> Message {
@@ -158,7 +201,18 @@ pub fn integration_failed(alias: &str, step: Step, error: &Error) -> Message {
 }
 
 /// `renewing`: the session was active, so its keys still work.
-pub fn failed(alias: Option<&str>, renewing: bool, error: &Error) -> Message {
+pub fn failed(
+    alias: Option<&str>,
+    assumer: Option<&StartsFrom>,
+    renewing: bool,
+    error: &Error,
+) -> Message {
+    let starts_from = assumer.map_or("The session it starts from", |a| &a.name);
+    // The access keys are those of the IAM User.
+    let alias = match (error, assumer) {
+        (Error::NoAccessKeys | Error::Aws(Aws::KeysRefused), Some(user)) => Some(&*user.name),
+        _ => alias,
+    };
     let later = "The session works until its keys end. Paguri keeps trying.";
     let sentence = || format!("{error}.");
     let (is_error, title, text) = match (error, error.kind()) {
@@ -179,6 +233,35 @@ pub fn failed(alias: Option<&str>, renewing: bool, error: &Error) -> Message {
         (Error::Aws(Aws::LoginRefused), _) => (true, "AWS refused the login", sentence()),
         (Error::Aws(Aws::LoginTooOld), _) => (true, "the login was too old", sentence()),
         (Error::Aws(Aws::RegionOff), _) => (true, "the region is off", sentence()),
+        (Error::Aws(Aws::KeysRefused), _) => (
+            true,
+            "AWS refused the access keys",
+            "Check them, and the clock of this computer.".into(),
+        ),
+        (Error::NoAccessKeys, _) => (true, "no access keys", sentence()),
+        (Error::Aws(Aws::RoleRefused), _) => {
+            let mut text =
+                format!("{starts_from} may not assume this role. Its trust policy must allow it.");
+            if !assumer.is_some_and(|a| a.has_device) {
+                text += " A role that asks for an MFA code can only start from an IAM User with \
+                         an MFA device.";
+            }
+            (true, "access denied", text)
+        }
+        (Error::AssumerRefused, _) => {
+            let choose = "Edit the session and choose another assumer.";
+            let text = format!("{starts_from} is not allowed any more. {choose}");
+            (true, "access denied", text)
+        }
+        (Error::AssumerLacksRole, _) => {
+            let text = format!(
+                "The login of {starts_from} does not include its role. Start {starts_from} to \
+                 choose another."
+            );
+            (true, "access denied", text)
+        }
+        // Only from a test: a start lets the person choose.
+        (Error::OtherRoles(_), _) => (true, "access denied", sentence()),
         (_, Kind::AccessDenied) => (
             true,
             "access denied",
@@ -245,6 +328,45 @@ pub fn take_back(about: u64, window: &mut Window, cx: &mut App) {
     window.remove_notification1::<Message>(("message", about), cx);
 }
 
+/// `below`: under the text.
+pub fn card(message: &Message, below: Option<impl IntoElement>) -> Div {
+    let (shown, edge) = match message.level {
+        Level::Error => (Icon::Error, theme::RED),
+        Level::Warning => (Icon::Warning, theme::YELLOW),
+        Level::Information => (Icon::Info, theme::PRIMARY),
+        Level::Success => (Icon::Passed, theme::GREEN),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .pl(px(12.))
+        .pr(px(4.))
+        .py(px(10.))
+        .border_l_3()
+        .border_color(color(edge))
+        .child(icon(shown, 16., edge))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_color(color(theme::BRIGHT))
+                        .child(message.title.clone()),
+                )
+                .child(
+                    div()
+                        .mt(px(2.))
+                        .text_px(12.)
+                        .line_height(px(17.))
+                        .text_color(color(theme::MUTED))
+                        .child(message.text.clone()),
+                )
+                .children(below.map(|below| div().flex().child(below))),
+        )
+}
+
 /// At the bottom right, in place of an older one about the same thing. `about` is the number of a
 /// session or an integration, which are never the same, or 0.
 pub fn show(
@@ -254,11 +376,6 @@ pub fn show(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (shown, edge) = match message.level {
-        Level::Error => (Icon::Error, theme::RED),
-        Level::Warning => (Icon::Warning, theme::YELLOW),
-        Level::Information => (Icon::Info, theme::PRIMARY),
-    };
     let note = Notification::new()
         .id1::<Message>(("message", about))
         .autohide(!message.stays)
@@ -266,48 +383,20 @@ pub fn show(
         .border_color(color(theme::BORDER_STRONG))
         .content(move |_, _, cx| {
             let note = cx.entity();
-            let log_in = message.log_in.map(|number| {
+            let offer = message.offers.map(|(name, number)| {
                 let (note, view) = (note.clone(), view.clone());
                 let press = on_click(move |window, cx| {
                     let _ = view.update(cx, |v, _| v.log_in(number));
                     note.update(cx, |note, cx| note.dismiss(window, cx));
                 });
-                button("log-in-again", "Log in", None, false, press)
+                button("log-in-again", name, None, false, press)
                     .mt(px(8.))
                     .test_support()
             });
             let close = move |_: &_, window: &mut Window, cx: &mut App| {
                 note.update(cx, |note, cx| note.dismiss(window, cx));
             };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .pl(px(12.))
-                .pr(px(4.))
-                .py(px(10.))
-                .border_l_3()
-                .border_color(color(edge))
-                .child(icon(shown, 16., edge))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_color(color(theme::BRIGHT))
-                                .child(message.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .mt(px(2.))
-                                .text_px(12.)
-                                .line_height(px(17.))
-                                .text_color(color(theme::MUTED))
-                                .child(message.text.clone()),
-                        )
-                        .children(log_in.map(|button| div().flex().child(button))),
-                )
+            card(&message, offer)
                 .child(
                     pressable("close-message", "Close message", Some(Box::new(close)))
                         .self_start()
@@ -332,11 +421,11 @@ mod tests {
     use paguri_core::workspace::Workspace;
 
     fn starting(error: impl Into<Error>) -> Message {
-        failed(Some("Shop"), false, &error.into())
+        failed(Some("Shop"), None, false, &error.into())
     }
 
     fn renewing(error: impl Into<Error>) -> Message {
-        failed(Some("Shop"), true, &error.into())
+        failed(Some("Shop"), None, true, &error.into())
     }
 
     #[test]
@@ -442,6 +531,18 @@ mod tests {
                 "Your login includes no role in AWS.",
             ),
             (
+                starting(Aws::KeysRefused),
+                true,
+                "AWS refused the access keys",
+                "Check them, and the clock",
+            ),
+            (
+                starting(Error::NoAccessKeys),
+                true,
+                "no access keys",
+                "Edit the session and fill in the access keys.",
+            ),
+            (
                 starting(Core::WrongInput("No")),
                 true,
                 "something went wrong",
@@ -456,8 +557,100 @@ mod tests {
     }
 
     #[test]
+    fn a_chain_says_whose_fault_it_is() {
+        let said = |error: Error, has_device| {
+            let name = "CI User".into();
+            let message = failed(
+                Some("Billing"),
+                Some(&StartsFrom { name, has_device }),
+                false,
+                &error,
+            );
+            format!("{}. {}", message.title, message.text)
+        };
+        let refused = "Billing: access denied. CI User may not assume this role. Its trust policy must \
+                       allow it.";
+        assert_eq!(said(Aws::RoleRefused.into(), true), refused);
+        let more = " A role that asks for an MFA code can only start from an IAM User with an MFA \
+                    device.";
+        assert_eq!(
+            said(Aws::RoleRefused.into(), false),
+            format!("{refused}{more}")
+        );
+        for (error, expected) in [
+            (
+                Error::AssumerRefused,
+                "Billing: access denied. CI User is not allowed any more. Edit the session and \
+                 choose another assumer.",
+            ),
+            (
+                Error::AssumerLacksRole,
+                "Billing: access denied. The login of CI User does not include its role. Start \
+                 CI User to choose another.",
+            ),
+            (
+                Aws::KeysRefused.into(),
+                "CI User: AWS refused the access keys. Check them, and the clock of this computer.",
+            ),
+            (
+                Error::NoAccessKeys,
+                "CI User: no access keys. Edit the session and fill in the access keys.",
+            ),
+        ] {
+            assert_eq!(said(error, true), expected);
+        }
+    }
+
+    #[test]
+    fn a_test_says_what_to_do_first() {
+        let assumer = StartsFrom {
+            name: "Shop".into(),
+            has_device: false,
+        };
+        let said = |assumer, result| {
+            let message = tested("Billing", assumer, &result);
+            format!("{}. {}", message.title, message.text)
+        };
+        for (assumer, result, expected) in [
+            (
+                None,
+                Ok(Passed::Whole),
+                "Test passed. Credentials can be generated. None were saved.",
+            ),
+            (
+                None,
+                Ok(Passed::WithoutCode),
+                "Test passed. The access keys work. The MFA code is asked for when the session \
+                 starts.",
+            ),
+            (
+                Some(&assumer),
+                Err(Aws::NotSignedIn.into()),
+                "Log in first. Start Shop, then test again.",
+            ),
+            (
+                None,
+                Err(Error::LoginNotFinished),
+                "Log in first. Start Billing, then test again.",
+            ),
+            (
+                Some(&assumer),
+                Err(Error::CodeNeeded),
+                "MFA code needed. Start Shop, then test again.",
+            ),
+            (
+                None,
+                Err(Aws::KeysRefused.into()),
+                "AWS refused the access keys. Check them, and the clock of this computer.",
+            ),
+        ] {
+            assert_eq!(said(assumer, result), expected);
+        }
+    }
+
+    #[test]
     fn without_a_session_the_title_stands_alone() {
-        let message = failed(None, false, &Error::KeychainUnavailable);
+        let message = failed(None, None, false, &Error::KeychainUnavailable);
         assert_eq!(message.title, "System vault is locked");
     }
 
@@ -554,7 +747,10 @@ mod tests {
             "Shop Production · AdministratorAccess has the same named profile, shop-prod."
         );
         assert_eq!((message.level, message.stays), (Level::Information, false));
-        assert_eq!(full_name(&add("CI User", SessionKind::IamUser)), "CI User");
+        assert_eq!(
+            full_name(&add("CI User", SessionKind::IamUser { mfa_device: None })),
+            "CI User"
+        );
     }
 
     #[test]

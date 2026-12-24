@@ -43,14 +43,15 @@ impl Column {
             Self::Session => &session.alias,
             Self::Role => match &session.kind {
                 SessionKind::SingleSignOn { role, .. } => role,
-                SessionKind::Federated { role_arn, .. } => role_name(role_arn),
-                SessionKind::IamRoleChained | SessionKind::IamUser => "",
+                SessionKind::Federated { role_arn, .. }
+                | SessionKind::IamRoleChained { role_arn, .. } => role_name(role_arn),
+                SessionKind::IamUser { .. } => "",
             },
             Self::Provider => match session.kind {
                 SessionKind::SingleSignOn { .. } => "AWS Single Sign-On",
                 SessionKind::Federated { .. } => "IAM Role Federated",
-                SessionKind::IamRoleChained => "IAM Role Chained",
-                SessionKind::IamUser => "IAM User",
+                SessionKind::IamRoleChained { .. } => "IAM Role Chained",
+                SessionKind::IamUser { .. } => "IAM User",
             },
             Self::Profile => session.profile.as_str(),
             Self::Region => &session.region,
@@ -118,7 +119,7 @@ mod tests {
 
     fn session(id: u64, alias: &str, role: &str, profile: &str, region: &str) -> (Session, State) {
         let kind = if role.is_empty() {
-            SessionKind::IamUser
+            SessionKind::IamUser { mfa_device: None }
         } else {
             SessionKind::SingleSignOn {
                 integration: IntegrationId(1),
@@ -192,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn a_federated_session_shows_the_name_of_its_role() {
+    fn a_session_shows_the_name_of_its_role() {
         let (mut session, _) = session(1, "Shop", "", "default", "eu-west-1");
         session.kind = SessionKind::Federated {
             address: crate::address::AddressId(2),
@@ -201,6 +202,13 @@ mod tests {
         };
         assert_eq!(Column::Role.text(&session), "Developer");
         assert_eq!(Column::Provider.text(&session), "IAM Role Federated");
+        session.kind = SessionKind::IamRoleChained {
+            assumer: crate::session::Assumer::Session(SessionId(2)),
+            role_arn: "arn:aws:iam::111122223333:role/team/Audit".into(),
+            role_session_name: None,
+        };
+        assert_eq!(Column::Role.text(&session), "Audit");
+        assert_eq!(Column::Provider.text(&session), "IAM Role Chained");
     }
 
     #[test]

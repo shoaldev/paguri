@@ -16,19 +16,22 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, NoAction, ParentElement as _, Pixels, Point,
-    Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds, actions, div, px,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    WindowBounds, actions, div, px,
 };
 use paguri_core::address::{Address, AddressId};
 use paguri_core::integration::{Integration, IntegrationId};
 use paguri_core::layout::{Layout, Mode, Place};
 use paguri_core::list::{self, Column, Section, Sort};
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{Session, SessionId, SessionKind, State};
+use paguri_core::session::{Assumer, Session, SessionId, SessionKind, State, role_name};
 use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Snapshot, Waiting};
 
 use crate::assets::{Icon, mark};
 use crate::change::Change;
 use crate::integration_form::Form;
+use crate::messages::StartsFrom;
+use crate::mfa_code::MfaCode;
 use crate::session_form::SessionForm;
 use crate::table::{self, Sessions};
 use crate::theme::{self, TextSize as _, color};
@@ -120,6 +123,7 @@ pub struct MainWindow {
     /// The login window, and the code it shows.
     pub(crate) waiting: Option<(DialogId, Code)>,
     pub(crate) session_form: Option<(DialogId, Entity<SessionForm>)>,
+    pub(crate) mfa_code: Option<(DialogId, Entity<MfaCode>)>,
     /// The dialog beside the browser window with this page.
     pub(crate) login_window: Option<(DialogId, AddressId)>,
     /// Has the focus while no part of the window can have it, so that keys still reach the window.
@@ -198,6 +202,7 @@ impl MainWindow {
             questions: HashMap::new(),
             waiting: None,
             session_form: None,
+            mfa_code: None,
             login_window: None,
             focus,
             _subscriptions: subscriptions,
@@ -223,6 +228,7 @@ impl MainWindow {
                 self.follow_session_form(window, cx);
                 self.follow_login(window, cx);
                 self.follow_login_window(window, cx);
+                self.follow_code(window, cx);
                 self.follow_change(window, cx);
                 return self.refresh(cx);
             }
@@ -247,7 +253,7 @@ impl MainWindow {
             Event::Failed {
                 about: About::Address(id),
                 error,
-            } => (messages::failed(None, false, &error), id.number()),
+            } => (messages::failed(None, None, false, &error), id.number()),
             Event::Failed {
                 about: About::Integration(id, step),
                 error,
@@ -262,7 +268,11 @@ impl MainWindow {
                 };
                 let now = session.and_then(now);
                 let renewing = now.is_some_and(|(_, state)| state == State::Active);
-                let message = messages::failed(now.map(|(alias, _)| alias), renewing, &error);
+                let of_session = session.and_then(|id| self.session(id));
+                let assumer = of_session.and_then(|(s, _)| s.assumer());
+                let assumer = assumer.map(|a| self.starts_from(a));
+                let alias = now.map(|(alias, _)| alias);
+                let message = messages::failed(alias, assumer.as_ref(), renewing, &error);
                 (message, session.map_or(0, SessionId::number))
             }
             Event::AskToReplace {
@@ -304,6 +314,33 @@ impl MainWindow {
                 let message = messages::login_needed(address, &names, ends_at);
                 notifications::login_needed(address, &message, cx);
                 (message, address.number())
+            }
+            Event::CodeNeeded {
+                session,
+                ends_at,
+                sessions,
+            } => {
+                let names = sessions.iter().filter_map(|id| now(*id));
+                let names: Vec<_> = names.map(|(alias, _)| alias).collect();
+                let user = now(session).map_or("", |(alias, _)| alias);
+                let message = messages::code_needed(session, user, &names, ends_at);
+                notifications::code_needed(session, &message, cx);
+                (message, session.number())
+            }
+            Event::CodeAccepted(id) => {
+                messages::take_back(id.number(), window, cx);
+                notifications::take_back(id.number(), cx);
+                return;
+            }
+            Event::Saved(id) => return self.session_saved(id, window, cx),
+            Event::Tested { session, result } => {
+                if let Some((_, form)) = &self.session_form {
+                    let assumer = form.read(cx).assumer(cx).map(|a| self.starts_from(&a));
+                    form.update(cx, |f, cx| {
+                        f.tested(session, &result, assumer.as_ref(), cx);
+                    });
+                }
+                return;
             }
             Event::ChooseRole { session, roles } => {
                 return self.choose_role(session, roles, window, cx);
@@ -425,6 +462,40 @@ impl MainWindow {
         sessions.iter().find(|(session, _)| session.id() == id)
     }
 
+    pub(crate) fn names_of(&self, wanted: impl Fn(&Session) -> bool) -> Vec<SharedString> {
+        let sessions = self.snapshot.iter().flat_map(|s| &s.sessions);
+        let sessions = sessions.filter(|(s, _)| wanted(s));
+        sessions
+            .map(|(s, _)| messages::full_name(s).into())
+            .collect()
+    }
+
+    /// Its session may be away until the next login.
+    pub(crate) fn starts_from(&self, assumer: &Assumer) -> StartsFrom {
+        let mut sessions = self.snapshot.iter().flat_map(|s| &s.sessions);
+        if let Some((s, _)) = sessions.find(|(s, _)| Assumer::of(s).as_ref() == Some(assumer)) {
+            return StartsFrom {
+                name: s.alias.clone(),
+                has_device: matches!(
+                    &s.kind,
+                    SessionKind::IamUser {
+                        mfa_device: Some(_)
+                    }
+                ),
+            };
+        }
+        let name = match assumer {
+            Assumer::Role {
+                account_id, role, ..
+            } => format!("{} in {account_id}", role_name(role)),
+            Assumer::Session(_) => "The session it starts from".into(),
+        };
+        StartsFrom {
+            name,
+            has_device: false,
+        }
+    }
+
     pub(crate) fn selected_session(&self) -> Option<(&Session, State)> {
         let (session, state) = self.session(self.selected?)?;
         Some((session, *state))
@@ -450,7 +521,8 @@ impl MainWindow {
         }
     }
 
-    /// By the number of an integration or an address, which are never the same.
+    /// What the button of a message offers. By the number of an integration, an address or an IAM
+    /// User, which are never the same.
     pub(crate) fn log_in(&self, number: u64) {
         let mut addresses = self.snapshot.iter().flat_map(|s| &s.addresses);
         if let Some((address, _)) = addresses.find(|(a, _)| a.id().number() == number) {
@@ -458,7 +530,11 @@ impl MainWindow {
         }
         let mut all = self.snapshot.iter().flat_map(|s| &s.integrations);
         if let Some((integration, _)) = all.find(|(i, _)| i.id().number() == number) {
-            self.send(Command::LogIn(integration.id()));
+            return self.send(Command::LogIn(integration.id()));
+        }
+        let mut sessions = self.snapshot.iter().flat_map(|s| &s.sessions);
+        if let Some((user, _)) = sessions.find(|(s, _)| s.id().number() == number) {
+            self.send(Command::EnterCode(user.id()));
         }
     }
 
@@ -505,15 +581,18 @@ impl MainWindow {
             return;
         };
         let title = SharedString::from(format!("Delete {}?", session.alias));
+        let assumer = Assumer::of(session);
+        let chained = self.names_of(|s| assumer.is_some() && s.assumer() == assumer.as_ref());
         let text = match session.kind {
+            _ if !chained.is_empty() => {
+                "It stops if it is active. These sessions start from it and go too:"
+            }
             SessionKind::SingleSignOn { .. } => {
                 "It stops if it is active. The next sync of its integration brings it back."
             }
-            SessionKind::Federated { .. } | SessionKind::IamRoleChained | SessionKind::IamUser => {
-                "It stops if it is active. It cannot be brought back."
-            }
+            _ => "It stops if it is active. It cannot be brought back.",
         };
-        let text = move || text.into_any_element();
+        let text = question(text.into(), chained);
         let command = Command::DeleteSession(id);
         self.ask(title, Agree::Delete, text, command, window, cx);
     }
@@ -688,6 +767,27 @@ impl MainWindow {
         content
             .child(div().flex_1().min_h_0().child(table::table(&self.table)))
             .children(bar)
+    }
+}
+
+/// A sentence, and the sessions that it names. The list scrolls.
+pub(crate) fn question(text: SharedString, names: Vec<SharedString>) -> impl Fn() -> AnyElement {
+    move || {
+        let lines = names
+            .iter()
+            .map(|name| div().truncate().child(name.clone()));
+        let list = div()
+            .id("going-too")
+            .mt(px(8.))
+            .max_h(px(160.))
+            .overflow_y_scroll()
+            .text_color(color(theme::BRIGHT))
+            .children(lines)
+            .test_support();
+        div()
+            .child(text.clone())
+            .when(!names.is_empty(), |d| d.child(list))
+            .into_any_element()
     }
 }
 

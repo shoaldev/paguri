@@ -12,7 +12,8 @@ const BETWEEN_KEYS: Duration = Duration::from_secs(60);
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
 const LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
 
-/// Keys of a session. In memory and in the credentials file, nowhere else.
+/// Keys of a session. In memory and in the credentials file; those that an MFA code gave also in the
+/// keychain.
 #[derive(Clone)]
 pub struct Keys {
     pub(crate) access_key_id: SecretString,
@@ -46,6 +47,18 @@ impl Keys {
     pub fn ends_at(&self) -> SystemTime {
         self.ends_at
     }
+
+    pub fn access_key_id(&self) -> &SecretString {
+        &self.access_key_id
+    }
+
+    pub fn secret_access_key(&self) -> &SecretString {
+        &self.secret_access_key
+    }
+
+    pub fn session_token(&self) -> &SecretString {
+        &self.session_token
+    }
 }
 
 impl fmt::Debug for Keys {
@@ -54,6 +67,60 @@ impl fmt::Debug for Keys {
             .field("ends_at", &self.ends_at)
             .finish_non_exhaustive()
     }
+}
+
+/// Of an IAM User. They work until somebody deletes them, so they are kept only in the keychain.
+#[derive(Clone)]
+pub struct AccessKeys {
+    id: SecretString,
+    secret: SecretString,
+}
+
+impl AccessKeys {
+    pub fn new(id: &str, secret: &str) -> Result<Self> {
+        let (id, secret) = (id.trim(), secret.trim());
+        check_key_id(id)?;
+        check_secret(secret)?;
+        Ok(Self {
+            id: id.into(),
+            secret: secret.into(),
+        })
+    }
+
+    pub fn id(&self) -> &SecretString {
+        &self.id
+    }
+
+    pub fn secret(&self) -> &SecretString {
+        &self.secret
+    }
+}
+
+impl fmt::Debug for AccessKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccessKeys")
+    }
+}
+
+pub fn check_key_id(id: &str) -> Result<()> {
+    let allowed = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
+    let is_id = (16..=128).contains(&id.len()) && id.chars().all(allowed);
+    if is_id && id.starts_with("ASIA") {
+        return Err(Error::WrongInput(
+            "This key is a temporary one. Use a key that begins with AKIA",
+        ));
+    }
+    if !is_id || !id.starts_with("AKIA") {
+        return Err(Error::WrongInput("Access Key ID is not valid"));
+    }
+    Ok(())
+}
+
+pub fn check_secret(secret: &str) -> Result<()> {
+    if secret.is_empty() || secret.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(Error::WrongInput("Secret Access Key is not valid"));
+    }
+    Ok(())
 }
 
 /// Ten minutes before the end, but not within a minute after the keys came: some sources give keys
@@ -91,6 +158,30 @@ mod tests {
     fn a_value_cannot_add_a_line() {
         for value in ["", "a\nb", "a\r", "a\0", "a b"] {
             assert!(keys(value).is_err(), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn access_keys_are_checked_and_not_shown() {
+        const ID: &str = "AKIAHIDDENEXAMPLE";
+        let keys = AccessKeys::new(&format!(" {ID}\n"), " hidden/value+ ").unwrap();
+        assert_eq!(keys.id().expose_secret(), ID);
+        assert_eq!(keys.secret().expose_secret(), "hidden/value+");
+        assert_eq!(format!("{keys:?}"), "AccessKeys");
+        for id in [
+            "",
+            "AKIA",
+            "akiahiddenexample",
+            "ABCDHIDDENEXAMPLE",
+            "AKIAHIDDEN EXAMPLE",
+        ] {
+            let error = AccessKeys::new(id, "secret").unwrap_err();
+            assert_eq!(error.to_string(), "Access Key ID is not valid");
+        }
+        let error = AccessKeys::new("ASIAHIDDENEXAMPLE", "secret").unwrap_err();
+        assert!(error.to_string().contains("temporary"));
+        for secret in ["", " ", "a b", "a\nb"] {
+            assert!(AccessKeys::new(ID, secret).is_err());
         }
     }
 

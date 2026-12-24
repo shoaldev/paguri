@@ -4,15 +4,16 @@
 use gpui_kit::{App, SystemNotification, SystemNotificationAction, WeakEntity, Window};
 use paguri_core::address::AddressId;
 use paguri_core::integration::IntegrationId;
+use paguri_core::session::SessionId;
 
-use crate::messages::{Message, names, sessions};
+use crate::messages::{ENTER_CODE, Message, names, sessions};
 use crate::window::MainWindow;
 
 const LOG_IN: &str = "log-in";
 const LATER: &str = "later";
 const TAG: &str = "login-";
 
-/// One for each integration or address at a time.
+/// One for each integration, address or IAM User at a time.
 fn tag(number: u64) -> String {
     format!("{TAG}{number}")
 }
@@ -53,11 +54,21 @@ pub fn login_needed(id: AddressId, message: &Message, cx: &App) {
     });
 }
 
+/// Says the same as the message.
+pub fn code_needed(id: SessionId, message: &Message, cx: &App) {
+    cx.show_system_notification(SystemNotification {
+        tag: tag(id.number()).into(),
+        title: message.title.clone().into(),
+        body: message.text.clone().into(),
+        actions: vec![action(LOG_IN, ENTER_CODE), action(LATER, "Later")],
+    });
+}
+
 pub fn take_back(number: u64, cx: &App) {
     cx.dismiss_system_notification(&tag(number)).detach();
 }
 
-/// A click brings the window to the front; Log in also logs in.
+/// A click brings the window to the front; Log in also logs in, Enter code asks for it.
 pub fn listen(view: WeakEntity<MainWindow>, window: &Window, cx: &App) {
     let handle = window.window_handle();
     cx.on_system_notification_response(move |response, cx| {

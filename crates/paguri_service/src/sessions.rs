@@ -8,12 +8,14 @@ use paguri_core::aws_files::{self, Agreement, Put, Renewed};
 use paguri_core::integration::IntegrationId;
 use paguri_core::keys::{Keys, pause_after, renew_at};
 use paguri_core::profile::ProfileName;
-use paguri_core::session::{Session, SessionId, State};
+use paguri_core::session::{Session, SessionId, SessionKind, State};
 use paguri_core::workspace::{Store, Workspace};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::addresses::Addresses;
+use crate::codes::Codes;
 use crate::integrations::{self, Integrations, Task};
 use crate::{About, Command, Config, Error, Event, KeysFuture, Kind, Snapshot};
 
@@ -35,21 +37,35 @@ pub struct Runner {
     pub(crate) runs: HashMap<SessionId, Run>,
     pub(crate) integrations: Integrations,
     pub(crate) addresses: Addresses,
+    pub(crate) codes: Codes,
+    /// Of what is in the form.
+    pub(crate) test: Option<Asked>,
     last_request: u64,
     published: Option<Snapshot>,
 }
 
-/// Where the person logs in for a session.
+/// What only the person can give before there are keys for a session: a login, or an MFA code.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Place {
     Integration(IntegrationId),
     Address(AddressId),
+    /// An IAM User with an MFA device.
+    User(SessionId),
 }
 
 impl Place {
-    pub(crate) fn of(session: &Session) -> Option<Self> {
-        let integration = session.integration().map(Self::Integration);
-        integration.or(session.address().map(Self::Address))
+    /// For a chained session that of its assumer.
+    pub(crate) fn of(workspace: &Workspace, session: &Session) -> Option<Self> {
+        let assumer = workspace.assumer_of(session);
+        let session = assumer.as_ref().unwrap_or(session);
+        match &session.kind {
+            SessionKind::SingleSignOn { integration, .. } => Some(Self::Integration(*integration)),
+            SessionKind::Federated { address, .. } => Some(Self::Address(*address)),
+            SessionKind::IamUser {
+                mfa_device: Some(_),
+            } => Some(Self::User(session.id())),
+            SessionKind::IamUser { mfa_device: None } | SessionKind::IamRoleChained { .. } => None,
+        }
     }
 }
 
@@ -93,6 +109,12 @@ pub(crate) struct Asked {
     _task: Option<Task>,
 }
 
+impl Asked {
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
+}
+
 struct Renewal {
     request: Asked,
     give_up_at: SystemTime,
@@ -129,6 +151,8 @@ impl Runner {
             runs: HashMap::new(),
             integrations: Integrations::default(),
             addresses: Addresses::default(),
+            codes: Codes::default(),
+            test: None,
             last_request: 0,
             published: None,
         }
@@ -183,24 +207,21 @@ impl Runner {
             } => {
                 self.change(|w| w.add_session(alias, kind, profile, region).map(drop));
             }
-            Command::AddFederated(new) => {
-                if let Err(error) = self.store.change(|w| w.add_federated(new)) {
-                    self.fail(About::SessionForm, error);
-                }
-            }
-            Command::EditFederated { session: id, new } => {
-                let old = self.store.workspace().session(id).cloned();
-                if let Err(error) = self.store.change(|w| w.edit_federated(id, new)) {
-                    return self.fail(About::SessionForm, error);
-                }
-                let new = self.store.workspace().session(id);
-                let moved = old.zip(new).is_some_and(|(old, new)| {
-                    old.profile != new.profile || old.region != new.region || old.kind != new.kind
-                });
-                if moved {
-                    self.restart(vec![id]);
-                }
-            }
+            Command::CreateSession { draft, keys } => self.create_session(draft, keys),
+            Command::EditSession {
+                session,
+                draft,
+                keys,
+            } => self.edit_session(session, draft, keys),
+            Command::TestSession {
+                session,
+                draft,
+                keys,
+            } => self.test_session(session, draft, keys),
+            Command::CancelTest => self.test = None,
+            Command::ConfirmCode { session, code } => self.confirm_code(session, code),
+            Command::CancelCode => self.cancel_code(),
+            Command::EnterCode(session) => self.enter_code(session),
             Command::UseRole { session, role } => self.use_role(session, role),
             Command::AddAddress(url) => {
                 self.change(|w| w.add_address(&url).map(drop));
@@ -225,10 +246,7 @@ impl Runner {
                 }
                 self.change_and_restart(vec![session], |w| w.use_profile(session, profile));
             }
-            Command::DeleteSession(id) => {
-                self.stop(id);
-                self.change(|w| w.delete_session(id));
-            }
+            Command::DeleteSession(id) => self.delete_session(id),
             Command::AddProfile(name) => _ = self.change(|w| w.add_profile(name)),
             Command::RenameProfile { from, to } => {
                 let sessions = self.sessions_of(&from);
@@ -277,7 +295,7 @@ impl Runner {
         }
     }
 
-    fn restart(&mut self, sessions: Vec<SessionId>) {
+    pub(crate) fn restart(&mut self, sessions: Vec<SessionId>) {
         let running = sessions.into_iter().filter(|s| self.runs.contains_key(s));
         for session in running.collect::<Vec<_>>() {
             self.stop(session);
@@ -293,11 +311,11 @@ impl Runner {
             let error = paguri_core::Error::WrongInput("There is no such session");
             return self.fail(About::Session(id), error);
         };
-        let place = Place::of(&session);
+        let place = self.place(&session);
         let leaves = match place {
             Some(Place::Integration(id)) => self.logs_out(id),
             Some(Place::Address(id)) => self.addresses.leaves(id),
-            None => false,
+            Some(Place::User(_)) | None => false,
         };
         if leaves {
             return;
@@ -340,6 +358,10 @@ impl Runner {
         }
     }
 
+    pub(crate) fn place(&self, session: &Session) -> Option<Place> {
+        Place::of(self.store.workspace(), session)
+    }
+
     pub(crate) fn next_request(&mut self) -> u64 {
         self.last_request += 1;
         self.last_request
@@ -364,10 +386,14 @@ impl Runner {
                 keys,
             });
         });
-        let of_company = session.address().is_some();
+        self.asked(request, &task, self.place(session).as_ref())
+    }
+
+    pub(crate) fn asked(&self, number: u64, task: &JoinHandle<()>, place: Option<&Place>) -> Asked {
+        let of_company = matches!(place, Some(Place::Address(_)));
         Asked {
-            number: request,
-            _task: of_company.then(|| Task::of(&task)),
+            number,
+            _task: of_company.then(|| Task::of(task)),
         }
     }
 
@@ -388,7 +414,7 @@ impl Runner {
                 logged_in,
                 ..
             }) if request.number == asked => {
-                if let Some(place) = Place::of(session)
+                if let Some(place) = Place::of(self.store.workspace(), session)
                     && !*logged_in
                     && keys.as_ref().is_err_and(|e| e.kind() == Kind::NotSignedIn)
                 {
@@ -425,7 +451,7 @@ impl Runner {
                     self.login_ended(integration);
                 }
                 if self.integrations.has_login(integration) {
-                    self.ask_after_login(place);
+                    self.ask_after_login(&place);
                 } else {
                     self.log_in_for_start(integration);
                 }
@@ -440,7 +466,7 @@ impl Runner {
                         logged_in,
                         ..
                     } = run
-                        && Place::of(session) == Some(place)
+                        && Place::of(self.store.workspace(), session) == Some(place)
                     {
                         *request = None;
                         *logged_in = true;
@@ -448,12 +474,13 @@ impl Runner {
                 }
                 self.log_in_to(address);
             }
-            Place::Address(_) => self.ask_after_login(place),
+            Place::User(user) if self.codes.number(user) == login => self.codes.ask(user),
+            Place::Address(_) | Place::User(_) => self.ask_after_login(&place),
         }
     }
 
     /// Asks for the keys of the sessions that waited for the login.
-    pub(crate) fn ask_after_login(&mut self, place: Place) {
+    pub(crate) fn ask_after_login(&mut self, place: &Place) {
         for id in self.waiting_for(place) {
             let Some(Run::Pending { session, .. }) = self.runs.get(&id) else {
                 continue;
@@ -466,18 +493,18 @@ impl Runner {
         }
     }
 
-    pub(crate) fn waiting_for(&self, place: Place) -> Vec<SessionId> {
+    pub(crate) fn waiting_for(&self, place: &Place) -> Vec<SessionId> {
         let waits = |run: &Run| {
             matches!(run, Run::Pending { request: None, session, .. }
-                if Place::of(session) == Some(place))
+                if self.place(session).as_ref() == Some(place))
         };
         let runs = self.runs.iter().filter(|(_, run)| waits(run));
         runs.map(|(id, _)| *id).collect()
     }
 
-    pub(crate) fn active_of(&self, place: Place) -> Vec<SessionId> {
+    pub(crate) fn active_of(&self, place: &Place) -> Vec<SessionId> {
         let sessions = self.store.workspace().sessions().iter();
-        let of_place = sessions.filter(|s| Place::of(s) == Some(place));
+        let of_place = sessions.filter(|s| self.place(s).as_ref() == Some(place));
         let ids = of_place.map(Session::id);
         ids.filter(|id| matches!(self.runs.get(id), Some(Run::Active(_))))
             .collect()
@@ -489,7 +516,8 @@ impl Runner {
         agreement: Option<Agreement>,
         keys: Result<Keys, Error>,
     ) {
-        let (id, address, profile) = (session.id(), session.address(), session.profile);
+        let place = self.place(&session);
+        let (id, profile) = (session.id(), session.profile);
         let now = (self.config.now)();
         let keys = match keys {
             Ok(keys) if keys.ends_at() <= now => {
@@ -501,7 +529,7 @@ impl Runner {
             }
             Err(error) => return self.fail(About::Session(id), error),
         };
-        if let Some(address) = address {
+        if let Some(Place::Address(address)) = place {
             self.login_works(address);
         }
         let put = aws_files::put(
@@ -546,9 +574,10 @@ impl Runner {
         };
         active.renewal = None;
         let now = (self.config.now)();
-        let session = self.store.workspace().session(id);
-        let address = session.and_then(Session::address);
-        if let Some(integration) = session.and_then(Session::integration)
+        let workspace = self.store.workspace();
+        let session = workspace.session(id);
+        let place = session.and_then(|s| Place::of(workspace, s));
+        if let Some(Place::Integration(integration)) = place
             && keys.as_ref().is_err_and(|e| e.kind() == Kind::NotSignedIn)
         {
             if self.integrations.is_login(integration, login) {
@@ -564,7 +593,7 @@ impl Runner {
                 match aws_files::renew(&mut self.store, paths, &active.profile, &keys) {
                     Ok(Renewed::Written) => {
                         *active = Active::new(active.profile.clone(), now, &keys);
-                        if let Some(address) = address {
+                        if let Some(Place::Address(address)) = place {
                             self.login_works(address);
                         }
                         return;
@@ -587,7 +616,18 @@ impl Runner {
         active.failures += 1;
         active.renew_at = now + pause_after(active.failures);
         let (failures, ended) = (active.failures, now >= active.ends_at);
-        if let Some(address) = address
+        if let Some(Place::User(user)) = place
+            && failure == Error::CodeNeeded
+        {
+            if self.codes.number(user) != login {
+                // There is one since it was asked.
+                if let Some(Run::Active(active)) = self.runs.get_mut(&id) {
+                    active.renew_at = now;
+                }
+                return;
+            }
+            self.code_needed(user);
+        } else if let Some(Place::Address(address)) = place
             && failure == Error::LoginNotFinished
         {
             // Once can be the network; the page is not looked at.
@@ -639,8 +679,8 @@ impl Runner {
     /// Not said of a session for which the person was asked to log in.
     fn keys_ended(&mut self, id: SessionId) {
         let session = self.store.workspace().session(id);
-        match session.and_then(Session::address) {
-            Some(address) if self.addresses.is_needed(address) => {
+        match session.and_then(|s| self.place(s)) {
+            Some(Place::Address(address)) if self.addresses.is_needed(address) => {
                 self.stop(id);
                 self.remember_stopped(address, id);
             }
@@ -656,9 +696,9 @@ impl Runner {
     }
 
     /// There is a login again.
-    pub(crate) fn renew_failed_ones(&mut self, address: AddressId) {
+    pub(crate) fn renew_failed_ones(&mut self, place: &Place) {
         let now = (self.config.now)();
-        for id in self.active_of(Place::Address(address)) {
+        for id in self.active_of(place) {
             if let Some(Run::Active(active)) = self.runs.get_mut(&id)
                 && active.failures > 0
             {
@@ -671,6 +711,14 @@ impl Runner {
     fn stop_because(&mut self, id: SessionId, error: impl Into<Error>) {
         self.stop(id);
         self.fail(About::Session(id), error);
+    }
+
+    pub(crate) fn stop_all_of(&mut self, place: &Place) {
+        let sessions = self.store.workspace().sessions().iter();
+        let of_place = sessions.filter(|s| self.place(s).as_ref() == Some(place));
+        for session in of_place.map(Session::id).collect::<Vec<_>>() {
+            self.stop(session);
+        }
     }
 
     /// An entry that cannot be taken out now stays recorded; the next start tries again.
@@ -704,6 +752,7 @@ impl Runner {
             window: self.integrations.window(),
             integrations: self.links(),
             login: self.integrations.waiting(),
+            code: self.codes.asked(),
             sessions: sessions.map(|s| (s.clone(), state(s))).collect(),
             profiles: workspace.profiles().to_vec(),
             default_region: workspace.default_region().into(),

@@ -1,7 +1,6 @@
 //! What the page of a company sends to AWS after a login, and the keys for it (012).
 
 use std::fmt;
-use std::time::SystemTime;
 
 use aws_sdk_sts::error::ProvideErrorMetadata;
 use base64::Engine;
@@ -10,7 +9,8 @@ use paguri_core::keys::Keys;
 use paguri_core::session::{LoginRole, check_provider, check_role};
 use secrecy::{ExposeSecret, SecretString};
 
-use crate::{Client, Error, NO_LONGER, Result};
+use crate::iam::received;
+use crate::{Client, Error, Result};
 
 const FIELD: &str = "SAMLResponse";
 const ROLES: &str = "https://aws.amazon.com/SAML/Attributes/Role";
@@ -117,19 +117,7 @@ impl Client {
                     _ => error.into(),
                 },
             )?;
-        let no_keys = || Error::Unexpected("no keys in it".into());
-        let keys = answer.credentials().ok_or_else(no_keys)?;
-        let ends_at = SystemTime::try_from(*keys.expiration()).map_err(|_| no_keys())?;
-        if ends_at <= SystemTime::now() {
-            return Err(NO_LONGER);
-        }
-        Keys::new(
-            keys.access_key_id().into(),
-            keys.secret_access_key().into(),
-            keys.session_token().into(),
-            ends_at,
-        )
-        .map_err(|_| no_keys())
+        received(answer.credentials())
     }
 }
 

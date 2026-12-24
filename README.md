@@ -10,8 +10,9 @@ Terraform, sops or kustomize can use its named profile. It works like Leapp, is 
 **Status:** the window signs in to AWS Single Sign-On, lists every role as a session and starts it
 under a named profile of your choice (002 to 006). For a company that signs in with SAML, add an IAM Role Federated session
 (012): it needs Chrome, Edge, Brave or Chromium, and you log in in a small window of it, which then
-closes by itself. Other IAM sessions and the tray come next (007 and 008). To look around without an AWS account, use
-[made-up sessions](specs/012-iam-role-federated/quickstart.md). The order of work is in
+closes by itself. IAM Role Chained assumes a role from another session, and IAM User keeps its access keys in
+the keychain and asks for an MFA code (007). The tray comes next (008). To look around without an AWS account, use
+the made-up sessions below. The order of work is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#milestones).
 
 The name comes from *Pagurus*, the hermit crab, which borrows a shell and moves to another.

@@ -15,6 +15,7 @@ use paguri_core::list::Column;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{SessionId, State};
 use paguri_service::browser::SystemBrowser;
+use paguri_service::iam::Iam;
 use paguri_service::keychain::SystemKeychain;
 use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
@@ -64,6 +65,7 @@ fn run() -> Result<()> {
         source: sso.source(),
         sso: sso.clone(),
         saml: Saml::new(SystemBrowser::default(), Client::new, &folder),
+        iam: Iam::new(SystemKeychain::new("dev.coris.paguri.dev"), Client::new, ""),
         now: Arc::new(SystemTime::now),
     })?;
     let mut app = App {

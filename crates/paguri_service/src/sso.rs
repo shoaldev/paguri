@@ -10,19 +10,14 @@ use paguri_core::keys::Keys;
 use paguri_core::session::SessionKind;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use crate::keychain::Keychain;
+use crate::keychain::{Keychain, Turn, Vault};
 use crate::{Error, Source};
 
 /// Extended when it is used this long before its end, and the person is told if it cannot be.
 pub(crate) const BEFORE_THE_END: Duration = Duration::from_secs(15 * 60);
 /// Not the name of an entry: only to learn whether there is a keychain.
 const NO_ENTRY: &str = "integration";
-
-/// Held until the keychain has written, also when the one who asked has given up: a sign-out that
-/// comes after must find what it has to remove.
-type Turn = Arc<OwnedMutexGuard<()>>;
 
 /// What may be known about a sign-in outside of `Sso`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,10 +39,9 @@ impl Login {
 /// Clones share the keychain. Dropping a future of it cancels.
 #[derive(Clone)]
 pub struct Sso {
-    keychain: Arc<dyn Keychain>,
-    connect: Arc<dyn Fn(&str) -> Client + Send + Sync>,
     /// A refresh token may work only once, so one at a time.
-    turn: Arc<Mutex<()>>,
+    vault: Vault,
+    connect: Arc<dyn Fn(&str) -> Client + Send + Sync>,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
@@ -79,9 +73,8 @@ impl Sso {
         connect: impl Fn(&str) -> Client + Send + Sync + 'static,
     ) -> Self {
         Self {
-            keychain: Arc::new(keychain),
+            vault: Vault::new(keychain),
             connect: Arc::new(connect),
-            turn: Arc::default(),
             now: Arc::new(SystemTime::now),
         }
     }
@@ -100,13 +93,13 @@ impl Sso {
         show: impl FnOnce(Code),
     ) -> Result<SignIn, Error> {
         // Before the person does something in the browser that could not be kept.
-        self.with_keychain(|k| k.read(NO_ENTRY)).await?;
+        self.vault.with((), |k| k.read(NO_ENTRY)).await?;
         Ok((self.connect)(region).sign_in(start_url, show).await?)
     }
 
     /// In place of an older one.
     pub async fn keep(&self, integration: &Integration, sign_in: &SignIn) -> Result<Login, Error> {
-        let turn = self.turn().await;
+        let turn = self.vault.turn().await;
         self.write(integration, sign_in, &turn).await?;
         Ok(Login::of(sign_in))
     }
@@ -144,7 +137,7 @@ impl Sso {
 
     /// Removes the sign-in from the keychain also when AWS could not be told, and then says why.
     pub async fn sign_out(&self, integration: &Integration) -> Result<(), Error> {
-        let turn = self.turn().await;
+        let turn = self.vault.turn().await;
         // AWS ends a sign-in only for a token that is still valid.
         let told = match self.valid(integration, &turn).await {
             Ok(sign_in) => {
@@ -156,7 +149,7 @@ impl Sso {
             Err(error) => Err(error),
         };
         let name = name(integration);
-        self.with_keychain(move |k| k.delete(&name)).await?;
+        self.vault.with(turn, move |k| k.delete(&name)).await?;
         told
     }
 
@@ -170,7 +163,7 @@ impl Sso {
                 role,
             } = session.kind
             else {
-                let error = AwsError::WrongInput("Paguri cannot start this kind of session yet");
+                let error = AwsError::WrongInput("There is no way to get keys for this session");
                 return Box::pin(async { Err(error.into()) });
             };
             let integration = workspace.integration(integration).cloned();
@@ -183,12 +176,8 @@ impl Sso {
     }
 
     async fn signed_in(&self, integration: &Integration) -> Result<SignIn, Error> {
-        let turn = self.turn().await;
+        let turn = self.vault.turn().await;
         self.valid(integration, &turn).await
-    }
-
-    async fn turn(&self) -> Turn {
-        Arc::new(self.turn.clone().lock_owned().await)
     }
 
     async fn valid(&self, integration: &Integration, turn: &Turn) -> Result<SignIn, Error> {
@@ -219,7 +208,7 @@ impl Sso {
 
     async fn read(&self, integration: &Integration) -> Result<Option<SignIn>, Error> {
         let name = name(integration);
-        let value = self.with_keychain(move |k| k.read(&name)).await?;
+        let value = self.vault.with((), move |k| k.read(&name)).await?;
         let kept = value.and_then(|v| serde_json::from_str::<Kept>(v.expose_secret()).ok());
         // A new workspace gives the same numbers again: a token must not go to another portal.
         let kept = kept.filter(|k| k.start_url == integration.start_url);
@@ -250,22 +239,8 @@ impl Sso {
         });
         let value = SecretString::from(value.map_err(|_| Error::KeychainUnavailable)?);
         let name = name(integration);
-        let turn = turn.clone();
-        self.with_keychain(move |k| {
-            let _turn = turn;
-            k.write(&name, &value)
-        })
-        .await
-    }
-
-    /// On a thread that may wait.
-    async fn with_keychain<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&dyn Keychain) -> Result<T, Error> + Send + 'static,
-    ) -> Result<T, Error> {
-        let keychain = self.keychain.clone();
-        let done = tokio::task::spawn_blocking(move || work(&*keychain)).await;
-        done.unwrap_or(Err(Error::KeychainUnavailable))
+        let write = move |k: &dyn Keychain| k.write(&name, &value);
+        self.vault.with(turn.clone(), write).await
     }
 }
 
