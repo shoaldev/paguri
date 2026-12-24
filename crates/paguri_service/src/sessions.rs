@@ -11,7 +11,7 @@ use paguri_core::workspace::{Store, Workspace};
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
-use crate::{Command, Config, Error, Event, Snapshot, SourceError};
+use crate::{Command, Config, Error, Event, Snapshot};
 
 /// Timers stand still while the computer sleeps, so the clock is looked at instead.
 const LOOK_AT_THE_CLOCK: Duration = Duration::from_secs(10);
@@ -36,7 +36,7 @@ pub struct Runner {
 struct Answer {
     session: SessionId,
     request: u64,
-    keys: Result<Keys, SourceError>,
+    keys: Result<Keys, Error>,
 }
 
 enum Run {
@@ -120,6 +120,13 @@ impl Runner {
 
     fn command(&mut self, command: Command) {
         match command {
+            Command::AddIntegration {
+                alias,
+                start_url,
+                region,
+            } => {
+                self.change(|w| w.add_integration(alias, &start_url, region).map(drop));
+            }
             Command::AddSession {
                 alias,
                 kind,
@@ -228,7 +235,7 @@ impl Runner {
         let request = self.last_request;
         let answer = self.answer.clone();
         let id = session.id();
-        let keys = (self.config.source)(session);
+        let keys = (self.config.source)(self.store.workspace(), session);
         tokio::spawn(async move {
             let keys = keys.await;
             let _ = answer.send(Answer {
@@ -264,7 +271,7 @@ impl Runner {
         &mut self,
         session: Session,
         agreement: Option<Agreement>,
-        keys: Result<Keys, SourceError>,
+        keys: Result<Keys, Error>,
     ) {
         let (id, profile) = (session.id(), session.profile);
         let now = (self.config.now)();
@@ -309,7 +316,7 @@ impl Runner {
         self.runs.insert(id, Run::Active(active));
     }
 
-    fn renewed(&mut self, id: SessionId, keys: Result<Keys, SourceError>) {
+    fn renewed(&mut self, id: SessionId, keys: Result<Keys, Error>) {
         let Some(Run::Active(active)) = self.runs.get_mut(&id) else {
             return;
         };
@@ -331,8 +338,8 @@ impl Runner {
                     Err(error) => error.into(),
                 }
             }
-            Err(error @ SourceError::Refused(_)) => return self.stop_because(id, error),
-            Err(error) => error.into(),
+            Err(error) if !error.may_pass() => return self.stop_because(id, error),
+            Err(error) => error,
         };
         active.failures += 1;
         active.renew_at = now + pause_after(active.failures);
@@ -411,6 +418,7 @@ impl Runner {
         };
         let sessions = workspace.sessions().iter();
         Snapshot {
+            integrations: workspace.integrations().to_vec(),
             sessions: sessions.map(|s| (s.clone(), state(s))).collect(),
             profiles: workspace.profiles().to_vec(),
             default_region: workspace.default_region().into(),

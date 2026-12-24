@@ -1,8 +1,9 @@
-//! The rules of Paguri: sessions, profiles, keys, the workspace file and the AWS files.
+//! The rules of Paguri: sessions, integrations, profiles, keys, the workspace file and the AWS files.
 //! No network, no keychain, no interface.
 
 pub mod aws_files;
 pub mod file;
+pub mod integration;
 pub mod keys;
 pub mod profile;
 pub mod session;

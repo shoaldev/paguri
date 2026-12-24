@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::integration::IntegrationId;
 use crate::profile::ProfileName;
 use crate::{Error, Result};
 
@@ -9,11 +10,15 @@ use crate::{Error, Result};
 #[serde(transparent)]
 pub struct SessionId(pub(crate) u64);
 
-/// How the keys are obtained. 003 and 007 add what each kind needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// How the keys are obtained. 007 adds what the last two need.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionKind {
-    SingleSignOn,
+    SingleSignOn {
+        integration: IntegrationId,
+        account_id: String,
+        role: String,
+    },
     IamRoleChained,
     IamUser,
 }
@@ -47,6 +52,17 @@ impl Session {
         if self.alias.trim().is_empty() {
             return Err(Error::WrongInput("A session needs an alias"));
         }
+        if let SessionKind::SingleSignOn {
+            account_id, role, ..
+        } = &self.kind
+        {
+            if account_id.len() != 12 || !account_id.chars().all(|c| c.is_ascii_digit()) {
+                return Err(Error::WrongInput("An account number has 12 digits"));
+            }
+            if role.trim().is_empty() || role.contains(char::is_control) {
+                return Err(Error::WrongInput("A session needs a role"));
+            }
+        }
         check_region(&self.region)
     }
 }
@@ -70,7 +86,7 @@ mod tests {
         Session {
             id: SessionId(1),
             alias: alias.into(),
-            kind: SessionKind::SingleSignOn,
+            kind: SessionKind::IamUser,
             profile: ProfileName::default(),
             region: region.into(),
             pinned: false,
@@ -83,6 +99,24 @@ mod tests {
         assert!(session(" ", "eu-west-1").check().is_err());
         assert!(session("Example Corp", "").check().is_err());
         assert!(session("Example Corp", "eu\n[x]").check().is_err());
+    }
+
+    #[test]
+    fn single_sign_on_needs_an_account_and_a_role() {
+        let with = |account_id: &str, role: &str| {
+            let mut session = session("Example Corp", "eu-west-1");
+            session.kind = SessionKind::SingleSignOn {
+                integration: IntegrationId(1),
+                account_id: account_id.into(),
+                role: role.into(),
+            };
+            session.check().is_ok()
+        };
+        assert!(with("111122223333", "ReadOnlyAccess"));
+        assert!(!with("1111", "ReadOnlyAccess"));
+        assert!(!with("11112222333x", "ReadOnlyAccess"));
+        assert!(!with("111122223333", " "));
+        assert!(!with("111122223333", "a\nb"));
     }
 
     #[test]

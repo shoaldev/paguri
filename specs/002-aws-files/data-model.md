@@ -11,7 +11,7 @@ lower case differ, as they do for AWS tools. `default` always exists.
 |---|---|---|
 | `id` | number, never used again | given by the workspace |
 | `alias` | text | not empty; may repeat |
-| `kind` | Single Sign-On, IAM Role Chained, IAM User | 003 and 007 add what each needs |
+| `kind` | Single Sign-On, IAM Role Chained, IAM User | Single Sign-On has integration, account and role ([003](../003-sso-login/data-model.md)); 007 adds what the others need |
 | `profile` | ProfileName | one of the workspace's profiles |
 | `region` | text | not empty; only letters, digits and `-` |
 | `pinned` | yes or no | |

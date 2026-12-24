@@ -1,10 +1,11 @@
-//! `workspace.json`: sessions, profiles, options, and what Paguri wrote to the AWS files. No secrets.
+//! `workspace.json`: sessions, integrations, profiles, options, and what Paguri wrote to the AWS files. No secrets.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::file::{self, Lock};
+use crate::integration::{Integration, IntegrationId, clean_start_url};
 use crate::profile::ProfileName;
 use crate::session::{Session, SessionId, SessionKind, check_region};
 use crate::{Error, Result};
@@ -36,6 +37,7 @@ pub struct Workspace {
     next_id: u64,
     default_region: String,
     profiles: Vec<ProfileName>,
+    integrations: Vec<Integration>,
     sessions: Vec<Session>,
     pub(crate) owned: Vec<OwnedEntry>,
 }
@@ -47,6 +49,7 @@ impl Default for Workspace {
             next_id: 1,
             default_region: DEFAULT_REGION.into(),
             profiles: vec![ProfileName::default()],
+            integrations: Vec::new(),
             sessions: Vec::new(),
             owned: Vec::new(),
         }
@@ -62,12 +65,39 @@ impl Workspace {
         &self.profiles
     }
 
+    pub fn integrations(&self) -> &[Integration] {
+        &self.integrations
+    }
+
+    pub fn integration(&self, id: IntegrationId) -> Option<&Integration> {
+        self.integrations.iter().find(|i| i.id == id)
+    }
+
     pub fn sessions(&self) -> &[Session] {
         &self.sessions
     }
 
     pub fn session(&self, id: SessionId) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
+    }
+
+    pub fn add_integration(
+        &mut self,
+        alias: String,
+        start_url: &str,
+        region: String,
+    ) -> Result<IntegrationId> {
+        let integration = Integration {
+            id: IntegrationId(self.next_id),
+            alias,
+            start_url: clean_start_url(start_url)?,
+            region,
+        };
+        integration.check()?;
+        self.next_id += 1;
+        let id = integration.id;
+        self.integrations.push(integration);
+        Ok(id)
     }
 
     pub fn add_session(
@@ -154,7 +184,14 @@ impl Workspace {
         if !self.profiles.contains(&session.profile) {
             return Err(NO_PROFILE);
         }
-        Ok(())
+        match session.kind {
+            SessionKind::SingleSignOn { integration, .. }
+                if self.integration(integration).is_none() =>
+            {
+                Err(Error::WrongInput("There is no such integration"))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// What the form alone does not say.
@@ -163,7 +200,13 @@ impl Workspace {
             let id = self.sessions[i].id;
             id.0 < self.next_id && self.sessions[..i].iter().all(|s| s.id != id)
         };
+        let integration_once = |i: usize| {
+            let id = self.integrations[i].id;
+            id.0 < self.next_id && self.integrations[..i].iter().all(|other| other.id != id)
+        };
         check_region(&self.default_region).is_ok()
+            && self.integrations.iter().all(|i| i.check().is_ok())
+            && (0..self.integrations.len()).all(integration_once)
             && self.profiles.contains(&ProfileName::default())
             && self.sessions.iter().all(|s| self.check_session(s).is_ok())
             && (0..self.sessions.len()).all(once)
@@ -270,7 +313,7 @@ mod tests {
     }
 
     fn add(workspace: &mut Workspace, alias: &str, profile: &str) -> SessionId {
-        let kind = SessionKind::SingleSignOn;
+        let kind = SessionKind::IamUser;
         workspace
             .add_session(alias.into(), kind, name(profile), "eu-west-1".into())
             .unwrap()
@@ -355,6 +398,33 @@ mod tests {
         assert!(workspace.change_session(session.clone()).is_err());
         workspace.add_profile(name("missing")).unwrap();
         workspace.change_session(session).unwrap();
+    }
+
+    #[test]
+    fn a_single_sign_on_session_needs_its_integration() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        let add_role = |w: &mut Workspace, integration| {
+            let kind = SessionKind::SingleSignOn {
+                integration,
+                account_id: "111122223333".into(),
+                role: "ReadOnlyAccess".into(),
+            };
+            w.add_session("Shop".into(), kind, name("default"), "eu-west-1".into())
+        };
+        assert!(store.change(|w| add_role(w, IntegrationId(1))).is_err());
+        store
+            .change(|w| {
+                let url = "https://example.awsapps.com/start/#/";
+                let id = w.add_integration("Example Corp".into(), url, "eu-west-1".into())?;
+                assert_ne!(add_role(w, id)?.0, id.0);
+                Ok(())
+            })
+            .unwrap();
+        let again = Store::open(folder.path()).unwrap();
+        assert_eq!(again.workspace(), store.workspace());
+        let integration = &again.workspace().integrations()[0];
+        assert_eq!(integration.start_url, "https://example.awsapps.com/start");
     }
 
     #[test]

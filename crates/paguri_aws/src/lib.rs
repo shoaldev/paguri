@@ -1,0 +1,114 @@
+//! Calls to AWS. Its library stays in here: what goes in and comes out are our own types.
+
+mod portal;
+mod sign_in;
+#[cfg(feature = "stand-in")]
+pub mod stand_in;
+
+use std::time::Duration;
+
+use aws_sdk_sso::config::http::HttpResponse;
+use aws_sdk_sso::config::timeout::TimeoutConfig;
+use aws_sdk_sso::config::{AppName, BehaviorVersion, Region, SharedHttpClient};
+use aws_sdk_sso::error::{ProvideErrorMetadata, SdkError};
+
+pub use portal::AccountRole;
+pub use sign_in::{Code, SignIn};
+
+/// What AWS and the person see.
+const NAME: &str = "Paguri";
+/// Of one try; without it an answer that never comes is waited for.
+const LONGEST_TRY: Duration = Duration::from_secs(30);
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// What can go wrong. It never holds a text of AWS, which could repeat what was sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("You are not signed in, or the sign-in ended. Sign in again")]
+    NotSignedIn,
+    #[error("Nobody allowed the sign-in in time. Try again")]
+    TimedOut,
+    #[error("Access was not allowed")]
+    AccessDenied,
+    #[error("AWS cannot be reached. Check the network and the proxy")]
+    NoNetwork,
+    #[error("AWS is busy. Try again in a moment")]
+    SlowedDown,
+    #[error("{0}")]
+    WrongInput(&'static str),
+    /// Only the name of the error.
+    #[error("AWS gave an unexpected answer: {0}")]
+    Unexpected(String),
+}
+
+impl<E: ProvideErrorMetadata> From<SdkError<E, HttpResponse>> for Error {
+    fn from(error: SdkError<E, HttpResponse>) -> Self {
+        let Some(status) = error.raw_response().map(|r| r.status().as_u16()) else {
+            return match error {
+                SdkError::ConstructionFailure(_) => Self::Unexpected("no request".into()),
+                _ => Self::NoNetwork,
+            };
+        };
+        let code = error.as_service_error().and_then(|e| e.code());
+        match (code, status) {
+            (Some("InvalidGrantException" | "ExpiredTokenException"), _)
+            | (Some("InvalidClientException" | "UnauthorizedClientException"), _)
+            | (_, 401) => Self::NotSignedIn,
+            (Some("SlowDownException"), _) | (_, 429 | 500..) => Self::SlowedDown,
+            (Some("AccessDeniedException" | "ResourceNotFoundException"), _) | (_, 403) => {
+                Self::AccessDenied
+            }
+            (Some(code), _) => Self::Unexpected(code.into()),
+            (None, status) => Self::Unexpected(format!("HTTP {status}")),
+        }
+    }
+}
+
+/// Single Sign-On in one region.
+pub struct Client {
+    oidc: aws_sdk_ssooidc::Client,
+    portal: aws_sdk_sso::Client,
+    /// None: the one of the SDK, which knows `HTTPS_PROXY`.
+    http: Option<SharedHttpClient>,
+}
+
+impl Client {
+    pub fn new(region: &str) -> Self {
+        Self::with(region, None)
+    }
+
+    fn with(region: &str, http: Option<SharedHttpClient>) -> Self {
+        let mut config = aws_sdk_sso::Config::builder()
+            .behavior_version(BehaviorVersion::latest())
+            .region(Region::new(region.to_owned()))
+            .timeout_config(timeouts());
+        config.set_app_name(AppName::new(NAME).ok());
+        if http.is_some() {
+            config.set_http_client(http.clone());
+        }
+        Self {
+            oidc: oidc(region, http.clone()),
+            portal: aws_sdk_sso::Client::from_conf(config.build()),
+            http,
+        }
+    }
+}
+
+fn oidc(region: &str, http: Option<SharedHttpClient>) -> aws_sdk_ssooidc::Client {
+    let mut config = aws_sdk_ssooidc::Config::builder()
+        .behavior_version(BehaviorVersion::latest())
+        .region(Region::new(region.to_owned()))
+        .timeout_config(timeouts());
+    config.set_app_name(AppName::new(NAME).ok());
+    if http.is_some() {
+        config.set_http_client(http);
+    }
+    aws_sdk_ssooidc::Client::from_conf(config.build())
+}
+
+fn timeouts() -> TimeoutConfig {
+    TimeoutConfig::builder()
+        .operation_attempt_timeout(LONGEST_TRY)
+        .build()
+}

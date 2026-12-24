@@ -38,8 +38,8 @@ has its own executor: `paguri_service` runs Tokio on its own thread, and channel
 ## Dependencies
 
 Chosen on 2026-12-23. Cargo resolves the set together, and on Linux it brings in no GTK. The UI, tray,
-keychain and Tokio have run on macOS and Linux, **not yet on Windows**; the rest has not been
-compiled. See the [results of 001](../specs/001-platform-spikes/spike/results.md). Each is added by the
+keychain and Tokio have run on macOS and Linux, **not yet on Windows**; the AWS SDK for signing in (003)
+on macOS. The rest has not been compiled. See the [results of 001](../specs/001-platform-spikes/spike/results.md). Each is added by the
 milestone that first uses it.
 
 | Area | Crate | Notes |
@@ -47,13 +47,14 @@ milestone that first uses it.
 | UI | `gpui-kit` 0.13 | The same as Coris. Pins and re-exports GPUI and gpui-component. 1.1 exists; moving to it is decided together with Coris |
 | Tray | `tray-icon` 0.29, no default features, `ksni` | The default on Linux needs GTK and libappindicator. It does not tell when nothing shows the icon: on Linux ask D-Bus, with the `zbus` 5 of `ksni` |
 | Keychain | `keyring` 4.2 | macOS Keychain, Windows Credential Manager, Secret Service. Use `set_secret`: `set_password` takes twice the room on Windows |
-| AWS | `aws-sdk-ssooidc` 1.128, `aws-sdk-sso` 1.126, `aws-sdk-sts` 1.134 | Need Rust 1.94.1 |
+| AWS | `aws-sdk-ssooidc` 1.128, `aws-sdk-sso` 1.126, `aws-sdk-sts` 1.134 | Need Rust 1.94.1. Without `aws-config`: nothing is read from the person's AWS files or variables. `aws-sdk-sts` comes with 007 |
+| Tests against AWS | `aws-smithy-runtime-api` 1, `aws-smithy-types` 1 | Only for the stand-in for AWS in `paguri_aws`, behind the Cargo feature `stand-in` |
 | Async | `tokio` 1 | Only in `paguri_aws` and `paguri_service` |
 | Local socket | `interprocess` 2.4 | Unix socket; named pipe on Windows |
 | Files | `tempfile` 3 | Atomic replace, readable only by the user from the start. The lock is the standard library's |
 | Own entries | `sha2` 0.10 | Hashes of the lines written to the AWS files |
 | Secrets in memory | `secrecy` 0.10 | Not printed by `Debug` |
-| Desktop | `notify-rust` 4.19, `open` 5.4 | Notifications; opening the browser |
+| Desktop | `notify-rust` 4.19, `open` 5.4 | Notifications; opening the browser. The service hands over the address, the caller opens it |
 
 The AWS files are edited by our own line editor in `paguri_core`: an INI library would lose the
 comments, order and line endings of what the user wrote.
@@ -66,7 +67,7 @@ comments, order and line endings of what the user wrote.
 | Long-term access keys of an IAM User | Keychain, per session |
 | Keys obtained with an MFA code | Keychain, so the code is not asked for at each start |
 | Keys of an active session | Memory, and the AWS credentials file with `credential-file-method` |
-| Sessions, integrations, profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder; no secrets |
+| Sessions, integrations (without whether the person is signed in: the keychain knows), profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder; no secrets |
 
 - `workspace.json` has a version number. A file newer than the app is not opened or overwritten.
 - Windows Credential Manager limits an entry to 2,560 bytes, so the keychain layer splits long values.

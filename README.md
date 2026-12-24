@@ -7,7 +7,8 @@ Terraform, sops or kustomize can use its named profile. It works like Leapp, is 
 [GPUI Kit](https://github.com/longbridge/gpui-kit), and belongs to the same family as
 [Coris](https://github.com/corisdev/coris).
 
-**Status:** sessions and the AWS files are built (002); there is no program to run yet. The order of work is in
+**Status:** sessions, the AWS files (002) and AWS Single Sign-On (003) are built; there is no program to run
+yet, only a [command for developers](specs/003-sso-login/quickstart.md). The order of work is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#milestones).
 
 The name comes from *Pagurus*, the hermit crab, which borrows a shell and moves to another.

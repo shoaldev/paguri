@@ -7,12 +7,18 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+keyring.workspace = true
+paguri_aws.workspace = true
 paguri_core.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-secrecy.workspace = true
+open.workspace = true
+paguri_aws = { workspace = true, features = ["stand-in"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

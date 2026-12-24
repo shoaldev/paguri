@@ -1,6 +1,8 @@
 //! Runs the sessions. It owns the state; the window and the tray send commands and read events.
 
+pub mod keychain;
 mod sessions;
+pub mod sso;
 
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -9,37 +11,35 @@ use std::thread::JoinHandle;
 use std::time::SystemTime;
 
 use paguri_core::aws_files::{Agreement, Paths, Question};
+use paguri_core::integration::Integration;
 use paguri_core::keys::Keys;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Session, SessionId, SessionKind, State};
-use paguri_core::workspace::Store;
+use paguri_core::workspace::{Store, Workspace};
 use tokio::sync::mpsc;
 
 pub use sessions::Runner;
 
-/// Why there are no keys. The sentence is shown to the person and must hold no secret.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceError {
-    /// It may work later.
-    Network(String),
-    /// It will not.
-    Refused(String),
-}
-
-pub type KeysFuture = Pin<Box<dyn Future<Output = Result<Keys, SourceError>> + Send>>;
+pub type KeysFuture = Pin<Box<dyn Future<Output = Result<Keys, Error>> + Send>>;
+/// Gets keys for a session: `sso::Sso::source`, or what a test answers.
+pub type Source = Arc<dyn Fn(&Workspace, Session) -> KeysFuture + Send + Sync>;
 
 pub struct Config {
     /// Where `workspace.json` is.
     pub folder: PathBuf,
     pub paths: Paths,
-    /// Gets keys for a session.
-    pub source: Arc<dyn Fn(Session) -> KeysFuture + Send + Sync>,
+    pub source: Source,
     /// The clock of the system; tests pass their own.
     pub now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Command {
+    AddIntegration {
+        alias: String,
+        start_url: String,
+        region: String,
+    },
     AddSession {
         alias: String,
         kind: SessionKind,
@@ -86,6 +86,7 @@ pub enum Event {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
+    pub integrations: Vec<Integration>,
     pub sessions: Vec<(Session, State)>,
     pub profiles: Vec<ProfileName>,
     pub default_region: String,
@@ -93,10 +94,12 @@ pub struct Snapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    #[error("{0}")]
-    Network(String),
-    #[error("{0}")]
-    Refused(String),
+    #[error(transparent)]
+    Aws(#[from] paguri_aws::Error),
+    #[error(
+        "The keychain of this computer is missing or locked. Paguri keeps sign-ins nowhere else"
+    )]
+    KeychainUnavailable,
     #[error("The keys ended and there were no new ones")]
     KeysEnded,
     #[error("Another program changed the keys of the profile {0}")]
@@ -105,12 +108,49 @@ pub enum Error {
     Core(#[from] paguri_core::Error),
 }
 
-impl From<SourceError> for Error {
-    fn from(error: SourceError) -> Self {
-        match error {
-            SourceError::Network(text) => Self::Network(text),
-            SourceError::Refused(text) => Self::Refused(text),
+/// Every failure is one of these (003, FR-009); the error itself has the sentence for the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    NotSignedIn,
+    AccessDenied,
+    NoNetwork,
+    SlowedDown,
+    WrongInput,
+    KeychainUnavailable,
+    AwsFileNotWritable,
+    Unexpected,
+}
+
+impl Error {
+    pub fn kind(&self) -> Kind {
+        use paguri_aws::Error as Aws;
+        use paguri_core::Error as Core;
+        match self {
+            Self::Aws(Aws::NotSignedIn | Aws::TimedOut) => Kind::NotSignedIn,
+            Self::Aws(Aws::AccessDenied) => Kind::AccessDenied,
+            Self::Aws(Aws::NoNetwork) => Kind::NoNetwork,
+            Self::Aws(Aws::SlowedDown) => Kind::SlowedDown,
+            Self::Aws(Aws::WrongInput(_)) | Self::Core(Core::WrongInput(_)) => Kind::WrongInput,
+            Self::KeychainUnavailable => Kind::KeychainUnavailable,
+            Self::EntryChanged(_)
+            | Self::Core(
+                Core::NotReadable { .. }
+                | Core::NotWritable { .. }
+                | Core::InUse { .. }
+                | Core::NotUnderstood { .. },
+            ) => Kind::AwsFileNotWritable,
+            Self::Aws(Aws::Unexpected(_))
+            | Self::KeysEnded
+            | Self::Core(Core::NewerWorkspace { .. }) => Kind::Unexpected,
         }
+    }
+
+    /// Whether asking for keys again later makes sense.
+    fn may_pass(&self) -> bool {
+        matches!(
+            self.kind(),
+            Kind::NoNetwork | Kind::SlowedDown | Kind::KeychainUnavailable
+        )
     }
 }
 

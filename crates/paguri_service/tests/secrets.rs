@@ -45,7 +45,7 @@ fn config(folder: &Path, during: Damage) -> Config {
     Config {
         folder: folder.join("paguri"),
         paths,
-        source: Arc::new(move |_| {
+        source: Arc::new(move |_, _| {
             // Between the check and the write.
             damage(&seen, during);
             Box::pin(async {
@@ -111,7 +111,7 @@ async fn add(commands: &Commands, events: &mut mpsc::UnboundedReceiver<Event>) -
     commands.send(Command::AddProfile(profile.clone()));
     commands.send(Command::AddSession {
         alias: "Example Corp".into(),
-        kind: SessionKind::SingleSignOn,
+        kind: SessionKind::IamUser,
         profile,
         region: "eu-west-1".into(),
     });

@@ -9,16 +9,14 @@ use paguri_core::aws_files::Paths;
 use paguri_core::keys::Keys;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Session, SessionId, SessionKind, State};
-use paguri_service::{
-    Command, Commands, Config, Error, Event, Service, Snapshot, SourceError, prepare,
-};
+use paguri_service::{Command, Commands, Config, Error, Event, Service, Snapshot, prepare};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 const HOUR: Duration = Duration::from_secs(3600);
 const MINUTE: Duration = Duration::from_secs(60);
 
-type Reply = oneshot::Sender<Result<Keys, SourceError>>;
+type Reply = oneshot::Sender<Result<Keys, Error>>;
 
 struct App {
     folder: tempfile::TempDir,
@@ -36,12 +34,12 @@ fn name(name: &str) -> ProfileName {
     ProfileName::new(name).unwrap()
 }
 
-fn network() -> SourceError {
-    SourceError::Network("There is no network".into())
+fn network() -> Error {
+    paguri_aws::Error::NoNetwork.into()
 }
 
-fn refused() -> SourceError {
-    SourceError::Refused("AWS refused".into())
+fn refused() -> Error {
+    paguri_aws::Error::AccessDenied.into()
 }
 
 impl App {
@@ -67,7 +65,7 @@ impl App {
         let config = Config {
             folder: folder.path().join("paguri"),
             paths: paths.clone(),
-            source: Arc::new(move |session| {
+            source: Arc::new(move |_, session| {
                 let (reply, answer) = oneshot::channel();
                 asked.send((session, reply)).unwrap();
                 Box::pin(async move { answer.await.unwrap_or(Err(network())) })
@@ -172,7 +170,7 @@ impl App {
         }
         self.send(Command::AddSession {
             alias: alias.into(),
-            kind: SessionKind::SingleSignOn,
+            kind: SessionKind::IamUser,
             profile: name(profile),
             region: "eu-west-1".into(),
         });
@@ -216,7 +214,7 @@ async fn a_failed_start_is_not_tried_again() {
     let session = app.add("a", "p").await;
     app.start(session);
     app.request().await.1.send(Err(network())).unwrap();
-    assert!(matches!(app.failure().await, Error::Network(_)));
+    assert_eq!(app.failure().await, network());
     app.state(session, State::Inactive).await;
     tokio::time::sleep(HOUR).await;
     assert!(app.requests.try_recv().is_err());
@@ -298,9 +296,25 @@ async fn a_refusal_stops_the_session() {
     let session = app.add("a", "p").await;
     app.activate(session, 1).await;
     app.request().await.1.send(Err(refused())).unwrap();
-    assert!(matches!(app.failure().await, Error::Refused(_)));
+    assert_eq!(app.failure().await, refused());
     app.state(session, State::Inactive).await;
     assert_eq!(app.credentials(), "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_aws_or_a_locked_keychain_is_asked_again() {
+    let busy = paguri_aws::Error::SlowedDown.into();
+    for failure in [busy, Error::KeychainUnavailable] {
+        let mut app = App::new();
+        let session = app.add("a", "p").await;
+        app.activate(session, 1).await;
+        app.request().await.1.send(Err(failure.clone())).unwrap();
+        assert_eq!(app.failure().await, failure);
+        let (_, reply) = app.request().await;
+        reply.send(Ok(app.keys(2, HOUR))).unwrap();
+        assert_eq!(app.settle().await.sessions[0].1, State::Active);
+        assert!(app.credentials().contains("ASIA2"));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -401,7 +415,7 @@ async fn two(app: &mut App) -> (SessionId, SessionId) {
     let first = app.add("ReadOnly", "p").await;
     app.send(Command::AddSession {
         alias: "Administrator".into(),
-        kind: SessionKind::SingleSignOn,
+        kind: SessionKind::IamUser,
         profile: name("p"),
         region: "eu-west-1".into(),
     });
@@ -614,7 +628,7 @@ async fn a_newer_workspace_starts_nothing() {
     let config = Config {
         folder: folder.path().into(),
         paths: Paths::new(None, None, folder.path()),
-        source: Arc::new(|_| Box::pin(async { Err(network()) })),
+        source: Arc::new(|_, _| Box::pin(async { Err(network()) })),
         now: Arc::new(SystemTime::now),
     };
     let error = prepare(config).err().unwrap();
@@ -632,7 +646,7 @@ fn shutting_down_stops_every_session() {
     let service = Service::start(Config {
         folder: folder.path().join("paguri"),
         paths: paths.clone(),
-        source: Arc::new(|session| {
+        source: Arc::new(|_, session| {
             Box::pin(async move {
                 let value = || session.profile.as_str().to_owned().into();
                 let ends_at = SystemTime::now() + HOUR;
