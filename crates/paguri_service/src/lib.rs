@@ -7,6 +7,7 @@ pub mod keychain;
 pub mod saml;
 mod sessions;
 pub mod sso;
+mod tunnel;
 
 use std::path::PathBuf;
 use std::pin::Pin;

@@ -1,7 +1,7 @@
 //! The browser of the person, with a profile that only Paguri uses: a window to log in, and the
 //! login response without a window (012, research R1 to R5).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
 use paguri_aws::LoginResponse;
@@ -22,6 +22,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard, oneshot};
 use tokio::time::timeout;
 
 use crate::Error;
+use crate::tunnel::Tunnel;
 
 /// Of the login window, small as that of Leapp.
 const SIZE: &str = "--window-size=500,700";
@@ -37,12 +38,20 @@ const SAML: [&str; 2] = [
 
 pub type Work<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
 
+/// Why the browser of a login window has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    /// The page has sent a login to AWS, so the window was closed.
+    LoggedIn,
+    ByPerson,
+}
+
 /// `SystemBrowser`, or what a test answers. Each address has a folder of its own for the profile;
 /// calls for the same one wait for each other. Dropping a call ends its browser.
 pub trait Browser: Send + Sync {
-    /// An ordinary window. Gives nothing when its browser has ended; on macOS that is not when the
-    /// person closes the window.
-    fn open(&self, url: &str, folder: &Path) -> Work<()>;
+    /// An ordinary window. It closes when a login is on its way to AWS, where that can be noticed.
+    /// On macOS its browser does not end when the person closes the window.
+    fn open(&self, url: &str, folder: &Path) -> Work<Closed>;
 
     /// The address again, in front, in the browser that `open` has started.
     fn show(&self, url: &str, folder: &Path);
@@ -191,6 +200,9 @@ type Turn = OwnedMutexGuard<()>;
 pub struct SystemBrowser {
     /// Only one browser can use a folder at a time.
     turns: Arc<StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>>,
+    /// Windows that were closed, and no login has come since. It may have been a mistake, so the
+    /// next window waits for the person.
+    doubtful: Arc<StdMutex<HashSet<PathBuf>>>,
 }
 
 impl SystemBrowser {
@@ -201,12 +213,81 @@ impl SystemBrowser {
         };
         turn.lock_owned().await
     }
+
+    fn doubtful(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
+        self.doubtful.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// None: the person has to say when they have logged in.
+    async fn tunnel(&self, folder: &Path) -> Option<(Tunnel, String)> {
+        if self.doubtful().contains(folder) || has_proxy().await {
+            return None;
+        }
+        let tunnel = Tunnel::new().await.ok()?;
+        let switch = tunnel.switch().ok()?;
+        Some((tunnel, switch))
+    }
 }
 
-/// The program, looked for each time: it can be installed or removed while Paguri runs.
-async fn program() -> Result<PathBuf, Error> {
+/// How to ask the system for its proxy.
+fn proxy_question(os: &str) -> (&'static str, &'static [&'static str]) {
+    match os {
+        "macos" => ("/usr/sbin/scutil", &["--proxy"]),
+        "windows" => (
+            "reg",
+            &[
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            ],
+        ),
+        _ => ("gsettings", &["get", "org.gnome.system.proxy", "mode"]),
+    }
+}
+
+fn names_proxy(os: &str, answer: &str) -> bool {
+    let mut lines = answer.lines().map(|l| l.split_whitespace());
+    match os {
+        "macos" => lines.any(|mut words| {
+            let name = words.next().unwrap_or_default();
+            let kinds = [
+                "HTTP",
+                "HTTPS",
+                "SOCKS",
+                "ProxyAutoConfig",
+                "ProxyAutoDiscovery",
+            ];
+            let is_switch = name
+                .strip_suffix("Enable")
+                .is_some_and(|k| kinds.contains(&k));
+            is_switch && words.next_back() == Some("1")
+        }),
+        "windows" => lines.any(|mut words| match words.next() {
+            Some("ProxyEnable") => words.next_back() != Some("0x0"),
+            Some("AutoConfigURL") => true,
+            _ => false,
+        }),
+        _ => !matches!(answer.trim(), "" | "'none'"),
+    }
+}
+
+/// The switch of the tunnel takes the place of a proxy of the system, and the window may need that.
+async fn has_proxy() -> bool {
     let os = env::consts::OS;
-    let (program, arguments) = question(os);
+    if os == "linux" {
+        let names = ["http_proxy", "https_proxy", "all_proxy", "auto_proxy"];
+        let set = |name: &str| env::var_os(name).is_some_and(|value| !value.is_empty());
+        if names.iter().any(|n| set(n) || set(&n.to_uppercase())) {
+            return true;
+        }
+    }
+    match ask(proxy_question(os)).await {
+        Some(answer) => names_proxy(os, &answer),
+        // Not every Linux has this program.
+        None => os != "linux",
+    }
+}
+
+async fn ask((program, arguments): (&str, &[&str])) -> Option<String> {
     let mut question = Command::new(program);
     question
         .args(arguments)
@@ -214,10 +295,15 @@ async fn program() -> Result<PathBuf, Error> {
         .kill_on_drop(true);
     without_console(&mut question);
     let answer = timeout(Duration::from_secs(5), question.output()).await;
-    let default = answer.ok().and_then(Result::ok).and_then(|answer| {
-        let answer = String::from_utf8_lossy(&answer.stdout).into_owned();
-        default(os, &answer)
-    });
+    let answer = answer.ok()?.ok()?;
+    Some(String::from_utf8_lossy(&answer.stdout).into_owned())
+}
+
+/// The program, looked for each time: it can be installed or removed while Paguri runs.
+async fn program() -> Result<PathBuf, Error> {
+    let os = env::consts::OS;
+    let answer = ask(question(os)).await;
+    let default = answer.and_then(|answer| default(os, &answer));
     let home = env::home_dir().unwrap_or_default();
     let found = find(os, default, &home, |name| env::var_os(name), Path::is_file);
     found.ok_or(Error::NoBrowser)
@@ -259,10 +345,11 @@ fn arguments(folder: &Path) -> [OsString; 3] {
     ]
 }
 
-fn window(program: &Path, url: &str, folder: &Path) -> io::Result<Child> {
+fn window(program: &Path, url: &str, folder: &Path, tunnel: Option<&str>) -> io::Result<Child> {
     Command::new(program)
         .args(arguments(folder))
         .arg(SIZE)
+        .args(tunnel)
         .arg(format!("--app={url}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -307,7 +394,7 @@ fn without_console(command: &mut Command) {
 fn without_console(_: &mut Command) {}
 
 impl Browser for SystemBrowser {
-    fn open(&self, url: &str, folder: &Path) -> Work<()> {
+    fn open(&self, url: &str, folder: &Path) -> Work<Closed> {
         let (browser, url, folder) = (self.clone(), url.to_owned(), folder.to_owned());
         Box::pin(async move {
             // A task of its own, so that the browser is ended politely also when nobody waits.
@@ -322,18 +409,27 @@ impl Browser for SystemBrowser {
                 let mut dropped = dropped;
                 let (_turn, program) = tokio::select! {
                     ready = waiting => ready?,
-                    _ = &mut dropped => return Ok(()),
+                    _ = &mut dropped => return Ok(Closed::ByPerson),
                 };
-                let child = window(&program, &url, &folder);
+                let (tunnel, switch) = browser.tunnel(&folder).await.unzip();
+                let child = window(&program, &url, &folder, switch.as_deref());
                 let mut child = child.map_err(|_| Error::NoBrowser)?;
-                let gone = tokio::select! {
-                    _ = child.wait() => true,
-                    _ = dropped => false,
+                let login = async {
+                    match tunnel {
+                        Some(tunnel) => tunnel.login().await,
+                        None => std::future::pending().await,
+                    }
                 };
-                if !gone {
-                    end(child).await;
+                let closed = tokio::select! {
+                    _ = child.wait() => return Ok(Closed::ByPerson),
+                    () = login => Closed::LoggedIn,
+                    _ = dropped => Closed::ByPerson,
+                };
+                end(child).await;
+                if closed == Closed::LoggedIn {
+                    browser.doubtful().insert(folder);
                 }
-                Ok(())
+                Ok(closed)
             });
             work.await.unwrap_or(Err(Error::NoBrowser))
         })
@@ -344,7 +440,7 @@ impl Browser for SystemBrowser {
         tokio::spawn(async move {
             // It hands the address over to the one that runs, and ends.
             if let Ok(program) = program().await
-                && let Ok(child) = window(&program, &url, &folder)
+                && let Ok(child) = window(&program, &url, &folder, None)
             {
                 ended(child).await;
             }
@@ -375,6 +471,7 @@ impl Browser for SystemBrowser {
                 pipe.send(&message(0, "Browser.close", &json!({}))).await;
                 ended(child).await;
                 let form = form.unwrap_or(Err(Error::LoginNotFinished))?;
+                browser.doubtful().remove(&folder);
                 Ok(LoginResponse::from_form(form.expose_secret())?)
             });
             work.await.unwrap_or(Err(Error::NoBrowser))
@@ -673,6 +770,30 @@ mod tests {
             ("linux", "", None),
         ] {
             assert_eq!(default(os, answer), expected, "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_proxy_of_the_system_is_noticed() {
+        let mac = |line: &str| format!("<dictionary> {{\n  FTPPassive : 1\n  {line}\n}}\n");
+        let windows = |line: &str| format!("\r\nHKEY_CURRENT_USER\\…\r\n    {line}\r\n");
+        for (os, answer, expected) in [
+            ("macos", mac(""), false),
+            ("macos", mac("HTTPSEnable : 0"), false),
+            ("macos", mac("HTTPSEnable : 1"), true),
+            ("macos", mac("ProxyAutoConfigEnable : 1"), true),
+            ("windows", windows("ProxyEnable    REG_DWORD    0x0"), false),
+            ("windows", windows("ProxyEnable    REG_DWORD    0x1"), true),
+            (
+                "windows",
+                windows("AutoConfigURL    REG_SZ    http://example.com/a.pac"),
+                true,
+            ),
+            ("linux", "'none'\n".into(), false),
+            ("linux", String::new(), false),
+            ("linux", "'manual'\n".into(), true),
+        ] {
+            assert_eq!(names_proxy(os, &answer), expected, "{answer}");
         }
     }
 

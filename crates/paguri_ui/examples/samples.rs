@@ -16,7 +16,7 @@ use paguri_core::keys::Keys;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Federated, SessionKind};
 use paguri_core::workspace::{Store, Workspace};
-use paguri_service::browser::{Browser, Work};
+use paguri_service::browser::{Browser, Closed, Work};
 use paguri_service::keychain::Keychain;
 use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
@@ -204,9 +204,12 @@ fn made_up_keys() -> KeysFuture {
 struct Pretend(Arc<Mutex<HashSet<PathBuf>>>);
 
 impl Browser for Pretend {
-    fn open(&self, _: &str, folder: &Path) -> Work<()> {
+    fn open(&self, _: &str, folder: &Path) -> Work<Closed> {
         self.0.lock().unwrap().insert(folder.into());
-        Box::pin(std::future::pending())
+        Box::pin(async {
+            tokio::time::sleep(ALLOWED_AFTER).await;
+            Ok(Closed::LoggedIn)
+        })
     }
 
     fn show(&self, _: &str, _: &Path) {}

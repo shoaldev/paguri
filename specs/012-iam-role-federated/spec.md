@@ -16,7 +16,7 @@
 
 - Q: In which order? → A: before AWS Single Sign-On (003, 005). Decided by the owner on 2026-12-24. Those two and 006 were built before this was known; 012 comes next.
 - Q: Where does the person log in? → A: in a window of a browser that is installed (Chrome, Edge, Brave or Chromium), with a profile that only Paguri uses. The interface library has no web view. A browser of the person’s own, with its normal profile, cannot hand the login over.
-- Q: How does the login reach Paguri? → A: the page of the company ends by sending the browser to the SAML address of AWS. Paguri takes what is sent there, and nothing else. **Changed after the tests with Google** (research R1): the window is an ordinary one that Paguri does not look into, small and without tabs like that of Leapp. When the person is logged in, they choose Continue in Paguri; it closes the window and gets the login from the same browser profile without a window.
+- Q: How does the login reach Paguri? → A: the page of the company ends by sending the browser to the SAML address of AWS. Paguri takes what is sent there, and nothing else. **Changed after the tests with Google** (research R1): the window is an ordinary one that Paguri does not look into, small and without tabs like that of Leapp. When the person is logged in, they choose Continue in Paguri; it closes the window and gets the login from the same browser profile without a window. **Changed again on 2026-12-24** (research R13): the window closes by itself when the page has sent the login; Continue stays for when that is not noticed.
 - Q: How long do the keys last? → A: one hour. They are renewed through the same browser profile, without a window as long as the company login is valid.
 - Q: Can Paguri warn when a terminal has AWS keys in its own variables? → A: no, a program cannot see the variables of another one. The design explains how to check.
 - Q: Which login pages? → A: any page that ends at the SAML address of AWS. Google Workspace is the one that has to work for the first version.
@@ -35,7 +35,7 @@ A person takes the guide that their company wrote for Leapp, types the same valu
 
 1. **Given** Add Session with IAM Role Federated, **When** the person fills in Named profile, Session Alias, Region, Role ARN, SAML 2.0 Url and Identity Provider, **Then** the session appears in the table
 2. **Given** that session, **When** the person starts it for the first time, **Then** a browser window opens on the page of the company
-3. **Given** the window, **When** the person logs in, with a second factor if asked, and chooses Continue in Paguri, **Then** the window closes and the session is active
+3. **Given** the window, **When** the person logs in, with a second factor if asked, **Then** the window closes by itself, or when they choose Continue in Paguri, and the session is active
 4. **Given** an active session, **When** `AWS_PROFILE=<profile> aws sts get-caller-identity` runs, **Then** it names the account and the role of the session
 
 ---
@@ -130,7 +130,7 @@ A person logs out of a Url, or changes and deletes it.
 - **FR-009**: If the login does not include the role, the app MUST offer the roles it includes and save the choice.
 - **FR-010**: Before the keys end, they MUST be renewed through the same browser profile without a window. If the page wants the person, the app MUST NOT open a window by itself; it notifies.
 - **FR-011**: Sessions with the same Url MUST share one login and never open two windows.
-- **FR-012**: The login MUST go on when the person chooses Continue. Cancel MUST end the start, and so MUST closing the window without a login where the system tells of it; in each case the browser that Paguri opened MUST be gone.
+- **FR-012**: The login MUST go on by itself when the page has sent a login to AWS, noticed only by the host and the number of bytes, and when the person chooses Continue. A window that closed without a login coming of it MUST be said, and the next one MUST wait for Continue. Cancel MUST end the start, and so MUST closing the window without a login where the system tells of it; in each case the browser that Paguri opened MUST be gone.
 - **FR-013**: The IdP Url tab MUST list each address with its state and number of sessions, and allow adding, editing, deleting and logging out. Logging out removes the login from the browser profile.
 - **FR-014**: What Paguri takes of what the browser sends to AWS MUST stay in memory, be used once, and never be logged. Account numbers, addresses and names MUST NOT be logged either.
 - **FR-015**: A foreign entry MUST bring up the Replace question, which 006 has built.

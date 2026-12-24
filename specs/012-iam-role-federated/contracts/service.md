@@ -32,7 +32,7 @@ Adds to [005](../../005-integrations/contracts/service.md) and [006](../../006-n
 | Login needed. **New** | address, when the first keys end, its active sessions. Once until the next login |
 | Failed. **Changed** | can be about an address, or about the form of a session |
 
-- Cancel gives no Failed, nor does a window that was closed without a login. Continue without a login does.
+- Cancel gives no Failed, nor does a window that was closed without a login. Continue without a login does, and so does a window that closed by itself.
 - Deleting an address that is in use gives Failed about it, with the names of the sessions.
 - No event, error or log holds a response, an account number, an address or a name from it. "Choose role" is the one exception for account numbers: it goes to the window, not to a log.
 
@@ -42,14 +42,14 @@ The only place that knows how a browser is started and how the response is taken
 
 | Call | Gives |
 |---|---|
-| open (url, folder) | an ordinary small window, 500 × 700, without tabs; tells when its browser has ended, where the system does (research R2) |
+| open (url, folder) | an ordinary small window, 500 × 700, without tabs; closes when a login is on its way to AWS (research R13). Tells when its browser has ended and why, where the system does (research R2) |
 | response (url, folder, time) | without a window: the response, nothing in time, or the folder is in use |
 | show (url, folder) | the address again, in front, in the browser of `open` |
 | forget (folder) | ends its browser and deletes the profile |
 
 The first two can say that there is no browser. Dropping either ends its browser. The service gets it from outside, so tests answer in its place.
 
-- Only a POST to a SAML address of AWS counts (research R8). That request is dropped, so AWS gets the response from Paguri alone. What the window sends to AWS is not seen.
+- Only a POST to a SAML address of AWS counts (research R8). That request is dropped, so AWS gets the response from Paguri alone. Of what the window sends to AWS only the host and the number of bytes are seen.
 - The browser gets no switch that hides how it was started.
 
 ## `paguri_aws`

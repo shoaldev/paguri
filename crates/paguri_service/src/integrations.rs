@@ -11,6 +11,7 @@ use paguri_core::session::Session;
 use paguri_core::workspace::Workspace;
 use tokio::task::AbortHandle;
 
+use crate::browser::Closed;
 use crate::sessions::{Answer as RunnerAnswer, Place, Runner};
 use crate::sso::{BEFORE_THE_END, Login};
 use crate::{About, Error, Event, Kind, Link, LoginWindow, Step, Waiting};
@@ -103,7 +104,7 @@ pub(crate) enum Answer {
     SignedOut(IntegrationId, u64, Result<(), Error>),
     /// With the number of the login.
     Extended(IntegrationId, u64, Result<Login, Error>),
-    WindowEnded(u64, Result<(), Error>),
+    WindowEnded(u64, Result<Closed, Error>),
     Response(u64, Result<LoginResponse, Error>),
     Forgotten(AddressId, u64, Result<(), Error>),
 }
@@ -135,15 +136,15 @@ impl Integrations {
     }
 
     /// In place of the window, which ends.
-    pub(crate) fn get_response(&mut self, request: u64, by_person: bool, task: Task) {
+    pub(crate) fn get_response(&mut self, request: u64, expected: bool, task: Task) {
         if let Some(attempt) = &mut self.attempt {
             attempt.request = request;
-            attempt.getting = Some(by_person);
+            attempt.getting = Some(expected);
             attempt.task = task;
         }
     }
 
-    /// Whose it was, and whether the person said that they are done.
+    /// Whose it was, and whether a login had to be there.
     pub(crate) fn end_attempt(&mut self, request: u64) -> Option<(Owner, bool)> {
         let attempt = self.attempt.take_if(|a| a.request == request)?;
         Some((attempt.owner, attempt.getting == Some(true)))

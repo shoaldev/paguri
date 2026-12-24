@@ -128,3 +128,19 @@ The pages are not read (FR-005), so "wants the person" cannot be told from "cann
 
 The spec was written for an order in which 012 came first. Built since and used here: the Replace question (006, so FR-015 is done), Options with
 its tabs (006), the queue of logins and sessions that wait for one (005), the login window (005), notifications (005).
+
+## R13 · The window closes by itself
+
+Asked for after the first login with a real SAML app: the window stayed at the page of AWS where one chooses an account, which Paguri does not need.
+
+- **Decision**, 2026-12-24: the window gets `--proxy-pac-url` with a rule of one line: the sign-in of AWS (`signin.aws.amazon.com` and its regions) goes through a port of Paguri
+  on this computer, everything else directly. Paguri carries the encrypted bytes and cannot read them. More than 6 KiB sent in one connection is a login:
+  the window closes, and it goes on as after Continue (R1). What came last is kept back, so AWS does not get that login whole.
+- **Tried** on macOS with Chrome 159 and a page of our own: a connection opened in advance sent 2,041 bytes, one with a small login 6,976. The window closed within a second of the login, not
+  before. The switch is not among those for which Chromium shows a warning bar (`bad_flags_prompt.cc`, read the same day); `--host-resolver-rules`, the shorter way, is.
+- **With a real SAML app** and the login of Google, by the user on macOS: accepted, and the window closed. **Not tried**: other pages, Windows, Linux.
+- **A proxy of the system**: the switch would take its place, so then it is not given and the person chooses Continue. Asked: `scutil --proxy`, `reg query` of the Internet Settings,
+  on Linux the usual variables and `gsettings`. Not noticed: automatic detection on Windows, the settings of KDE.
+- **A mistake** (a login page that is itself at the sign-in of AWS and sends a lot): the message that the login did not finish, and the next window of this address waits for Continue.
+- **Other programs** on this computer can reach the port while the window is open. They get only to the sign-in of AWS, and can at worst close the window; they do not control the browser (FR-006).
+- **Alternatives**: reading the history or the cookies of the profile (against FR-005), the title of the window (needs a permission on macOS), DevTools (Google refuses, R1).

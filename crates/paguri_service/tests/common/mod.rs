@@ -12,7 +12,7 @@ use paguri_aws::stand_in::{Answer, Request};
 use paguri_aws::{Client, LoginResponse};
 use paguri_core::session::LoginRole;
 use paguri_service::Error;
-use paguri_service::browser::{Browser, Work};
+use paguri_service::browser::{Browser, Closed, Work};
 use paguri_service::keychain::Keychain;
 use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
@@ -270,6 +270,8 @@ pub struct Page {
     pub running: usize,
     pub forgotten: usize,
     pub asked: Vec<Request>,
+    /// What `close_window` tells.
+    pub why: Closed,
     closed: Arc<Notify>,
     turn: Arc<tokio::sync::Mutex<()>>,
 }
@@ -289,6 +291,7 @@ impl Company {
             running: 0,
             forgotten: 0,
             asked: Vec::new(),
+            why: Closed::ByPerson,
             closed: Arc::default(),
             turn: Arc::default(),
         };
@@ -416,7 +419,7 @@ impl Drop for Count {
 }
 
 impl Browser for Company {
-    fn open(&self, url: &str, _: &Path) -> Work<()> {
+    fn open(&self, url: &str, _: &Path) -> Work<Closed> {
         assert!(url.starts_with("https://"));
         let page = self.0.clone();
         Box::pin(async move {
@@ -432,7 +435,8 @@ impl Browser for Company {
             };
             let _open = Count::new(&page, |p| &mut p.open);
             closed.notified().await;
-            Ok(())
+            let page = page.lock().unwrap();
+            Ok(page.why)
         })
     }
 

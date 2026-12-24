@@ -34,6 +34,7 @@ What should happen is in [contracts/window.md](./contracts/window.md). Copy `~/.
 | End the login at the company, wait for the renewal | no window; a notification; Log in; the session goes on | |
 | Each mistake of story 3 (SC-004) | its own sentence | |
 | Close the window before logging in, then Cancel on macOS; Cancel; quit Paguri | inactive without an error; no browser of Paguri is left | |
+| Log in and touch nothing else | the window closes by itself, without a warning bar; the session is active | 2026-12-24, macOS, Google: closed; the bar not noted |
 | Continue without a login | the message; no browser is left | |
 | End Paguri by force while the window is open, start again | the message about the open window | |
 | Two sessions with one address at once | one window, both active | |

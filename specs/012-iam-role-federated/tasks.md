@@ -9,11 +9,11 @@ browser and AWS, interaction as window tests in `crates/paguri_ui/src/tests.rs`.
 display or `~/.aws`; the one with a real browser is `#[ignore]`d and uses a page of its own. Invented accounts only.
 
 **Format**: `- [ ] T### [P?] [US?] description (paths)`. `[P]` = different files, no dependency on an unfinished task.
-R1–R12 are the decisions in `research.md`. Every task leaves a workspace that builds and passes its tests.
+R1–R13 are the decisions in `research.md`. Every task leaves a workspace that builds and passes its tests.
 
 ## Phase 1: Setup
 
-- [ ] T001 By hand, by the person: `python3 login.py plain https://…` with a SAML app of one's own, never a company's; write the result down. Does not hold up phase 2, but should be done before T009: if it fails, R1 is decided again (`specs/012-iam-role-federated/spike/results.md`, R1, R3)
+- [X] T001 (done in Paguri itself in place of `login.py`) By hand, by the person: `python3 login.py plain https://…` with a SAML app of one's own, never a company's; write the result down. Does not hold up phase 2, but should be done before T009: if it fails, R1 is decided again (`specs/012-iam-role-federated/spike/results.md`, R1, R3)
 - [X] T002 [P] The icon `browser`, the only new one that the screens use, copied unchanged from `../shoal-design/paguri/icons` at `d9727a1` and named; the color cyan of the provider (`crates/paguri_ui/assets/icons/`, `crates/paguri_ui/src/assets.rs`, `theme.rs`)
 
 ## Phase 2: Foundation
@@ -90,6 +90,7 @@ R1–R12 are the decisions in `research.md`. Every task leaves a workspace that 
 - [X] T026 [P] `README.md`: IAM Role Federated is there; which browsers; a login needs Continue (`README.md`)
 - [X] T027 The three gates of `CLAUDE.md` over the whole workspace, and the ignored test with the real browser (`Cargo.toml`)
 - [X] T028 Compare the dialogs, drawn off screen, with `../shoal-design/paguri/exports/Federated.png` and `AddSession.png` cards 3 and 4; correct what differs, but for Continue (R1), the fixed access method and Test credentials (R10) (`crates/paguri_ui/src/`)
+- [X] T031 The window closes by itself when a login is on its way to AWS; Continue stays. Behind a proxy of the system, or after a mistake, it waits for Continue. Tests without a browser (new `crates/paguri_service/src/tunnel.rs`, `browser.rs`, `addresses.rs`, `crates/paguri_service/tests/federated.rs`, `crates/paguri_ui/src/login_window.rs`, FR-012, R13)
 - [ ] T029 By hand: the table of `specs/012-iam-role-federated/quickstart.md` with the personal test account (SC-001 to SC-005). Write down the results, and what was not tried
 - [ ] T030 The gates in CI on the three systems, and T009 once on Windows and Linux with a browser. Needs a push, so ask first (`.github/workflows/ci.yml`)
 

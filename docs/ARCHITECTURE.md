@@ -55,7 +55,7 @@ milestone that first uses it.
 | Files | `tempfile` 3 | Atomic replace, readable only by the user from the start. The lock is the standard library's |
 | Own entries | `sha2` 0.10 | Hashes of the lines written to the AWS files |
 | Secrets in memory | `secrecy` 0.10 | Not printed by `Debug` |
-| SAML login | an installed Chrome, Edge, Brave or Chromium with a profile of its own for each login address | A small client of our own in `paguri_service::browser`. The login is an ordinary window; the response is taken over a pipe from the same profile without a window ([012, research R1](../specs/012-iam-role-federated/research.md)). On Windows `interprocess` makes the pipes |
+| SAML login | an installed Chrome, Edge, Brave or Chromium with a profile of its own for each login address | A small client of our own in `paguri_service::browser`. The login is an ordinary window; the response is taken over a pipe from the same profile without a window ([012, research R1](../specs/012-iam-role-federated/research.md)). The window reaches the sign-in of AWS through a port of Paguri that only counts bytes, to notice the login (R13). On Windows `interprocess` makes the pipes |
 | SAML response | `roxmltree` 0.21, `base64` 0.22, `form_urlencoded` 1 | Only in `paguri_aws` (012) |
 | Desktop | none: GPUI | Notifications and opening the browser. The service hands over the address, the window opens it. macOS shows notifications only for an app bundle, so the window says the same. `open` 5.4 is only for the example of `paguri_service` |
 | Local time | `jiff` 1.1 | Only in `paguri_ui` |

@@ -37,8 +37,8 @@ In the messages below, the alias of the session stands before the title when it 
 
 ## While the person logs in
 
-"Finish the login in the browser window". "Sign in to your company there. When you see the page of AWS, come back and choose Continue." Buttons Continue, Show the window, Cancel.
-**Differs from the design**, which says that the window closes by itself and has no Continue (research R1). The dialog appears only when a browser window opens; until then the session is
+"Finish the login in the browser window". "Sign in to your company there. The window then closes by itself. If it stays at the page of AWS, choose Continue." Buttons Continue, Show the window, Cancel.
+**Differs from the design**, which has no Continue: the window may not notice the login (research R13). The dialog appears only when a browser window opens; until then the session is
 pending as usual. Continue has the focus. After it the dialog is busy, with Cancel alone, and closes when Paguri has the login or gave up; the session is pending until it has keys.
 
 ## Choose another role

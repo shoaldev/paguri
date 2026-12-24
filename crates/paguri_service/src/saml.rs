@@ -9,7 +9,7 @@ use paguri_core::address::{Address, AddressId};
 use paguri_core::keys::Keys;
 use paguri_core::session::{LoginRole, Session, SessionKind};
 
-use crate::browser::{Browser, Work};
+use crate::browser::{Browser, Closed, Work};
 use crate::{Error, Source};
 
 /// For a page that may want the person: nobody can see that it does (research R6).
@@ -53,7 +53,7 @@ impl Saml {
         })
     }
 
-    pub(crate) fn open(&self, address: &Address) -> Work<()> {
+    pub(crate) fn open(&self, address: &Address) -> Work<Closed> {
         self.browser
             .open(address.url(), &self.profile(address.id()))
     }

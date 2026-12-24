@@ -55,8 +55,8 @@ impl MainWindow {
             let text = if busy {
                 "Paguri gets the login from the browser."
             } else {
-                "Sign in to your company there. When you see the page of AWS, come back and choose \
-                 Continue."
+                "Sign in to your company there. The window then closes by itself. If it stays at \
+                 the page of AWS, choose Continue."
             };
             let buttons = div()
                 .mt(px(4.))

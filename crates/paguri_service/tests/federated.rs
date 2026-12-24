@@ -10,6 +10,7 @@ use paguri_core::address::AddressId;
 use paguri_core::aws_files::{Agreement, Paths};
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Federated, SessionId, State};
+use paguri_service::browser::Closed;
 use paguri_service::{
     About, Command, Commands, Config, Error, Event, Link, LoginWindow, Snapshot, prepare,
 };
@@ -259,6 +260,33 @@ async fn a_closed_window_goes_on_or_ends_without_an_error() {
     app.company.page().logged_in = true;
     app.company.close_window();
     app.state("Shop", State::Active).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_that_closes_by_itself_goes_on_without_the_person() {
+    let mut app = App::new().await;
+    app.company.page().why = Closed::LoggedIn;
+    app.start("Shop");
+    app.window().await;
+    app.company.page().logged_in = true;
+    app.company.close_window();
+    app.state("Shop", State::Active).await;
+    assert_eq!(app.now.window, None);
+    let page = app.company.page();
+    assert_eq!((page.windows, page.silent), (1, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_that_closed_by_mistake_says_so() {
+    let mut app = App::new().await;
+    app.company.page().why = Closed::LoggedIn;
+    app.start("Shop");
+    app.window().await;
+    app.company.close_window();
+    let about = About::Address(app.address());
+    let error = Error::LoginNotFinished;
+    assert_eq!(app.other().await, Event::Failed { about, error });
+    app.state("Shop", State::Inactive).await;
 }
 
 #[tokio::test(start_paused = true)]

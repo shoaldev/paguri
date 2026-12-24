@@ -32,6 +32,7 @@
 | Google, personal account | A | **refused**: "This browser or app may not be secure" | – | 2026-12-24 |
 | Google, personal account | **E**: an ordinary window, then A without a window | signed in; the warning bar and the second factor not noted | still signed in, 2 of 2 (looked at myaccount.google.com, no SAML) | 2026-12-24 |
 | Google, personal account | C | signed in, with Chrome's warning bar; second factor not noted | – | 2026-12-24 |
+| A SAML app of the user with the login of Google, in Paguri itself | **E**, the window closing by itself (R13) | logged in with a second factor; the window closed; a warning bar not noted | the response after the login came without a window; a renewal not noted | 2026-12-24 |
 | Google Workspace of one's own | | | | |
 | Keycloak | | | | |
 

@@ -54,7 +54,7 @@ stateDiagram-v2
   Silent --> LoggedIn: response
   Silent --> Window: start, nothing after 15 s
   Silent --> LoggedOut: renewal, nothing twice in a row; notification
-  Window --> AfterLogin: Continue, or the browser ended
+  Window --> AfterLogin: the login was sent, Continue, or the browser ended
   Window --> LoggedOut: cancelled
   AfterLogin --> LoggedIn: response
   AfterLogin --> LoggedOut: nothing after 30 s

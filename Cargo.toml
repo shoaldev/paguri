@@ -44,7 +44,7 @@ aws-smithy-types = "1"
 # The keychain of the system, only inside `paguri_service::keychain`.
 keyring = "4.2"
 # Only in `paguri_aws` and `paguri_service`.
-tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 # Pipes that a browser can be given on Windows, only inside `paguri_service::browser`.
 interprocess = "2.4"
 

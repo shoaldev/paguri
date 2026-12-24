@@ -5,7 +5,7 @@
 ## Summary
 
 A session with role, identity provider and login address. Starting it opens the page of the company in an ordinary window of an installed browser, with a
-profile of Paguri's own. When the person is logged in they choose Continue; Paguri closes the window, starts the same profile without a window, takes the
+profile of Paguri's own. When the page has sent the login, or the person chooses Continue, Paguri closes the window, starts the same profile without a window, takes the
 response that the page sends to AWS, and exchanges it for keys of one hour. Later starts and renewals need only the second half. The window of Paguri gets the form for
 sessions, the waiting dialog, the choice of another role and the IdP Url tab.
 
@@ -42,7 +42,7 @@ This way was chosen after tests with Google, which refuses a window that Paguri 
 | III. Secrets | yes | The login stays in the browser profile and is never read. The response is in a `secrecy` type, is moved into the one call that uses it, and has no `Debug` text. |
 | IV. AWS files | yes | Keys go through 002; the Replace question is that of 006. |
 | V. Honest about itself | yes | No switch hides how the browser was started; renewals say HeadlessChrome. The page of the company is contacted by the browser, at the person's request; Paguri itself talks only to AWS. |
-| VI. Works like Leapp | yes | Same fields and names. The window is a browser's, as the design's README explains, and needs a Continue that Leapp does not (research R1). |
+| VI. Works like Leapp | yes | Same fields and names. The window is a browser's, as the design's README explains, and has a Continue that Leapp does not need, for when the login is not noticed (research R13). |
 | VII. Libraries behind our types | yes | STS and XML stay in `paguri_aws`; the browser in one module. |
 | VIII. Simplicity | yes | No new crate or trait. The DevTools client is six messages, not a library. |
 
@@ -71,6 +71,7 @@ crates/
 │   └── tests/saml.rs
 ├── paguri_service/
 │   ├── src/browser.rs              # new: find, start, take the response
+│   ├── src/tunnel.rs               # new: notice the login of the window
 │   ├── src/saml.rs                 # new: a response and keys of an address
 │   ├── src/addresses.rs            # new: windows, Continue, log out
 │   ├── src/lib.rs, integrations.rs, sessions.rs   # commands, the shared queue of logins
@@ -99,7 +100,7 @@ crates/
 |---|---|
 | Google keeps the login without a window, but a real SAML app behaves differently | `login.py plain` with a SAML app of one's own, best before story 1 is built. If it fails, C with its price (research R1) |
 | A company refuses a browser without a window | sessions of that company cannot start; the message says that the login did not finish. No disguise |
-| The person forgets Continue | the dialog says when; Windows and Linux go on when the window is closed |
+| The login is not noticed (research R13) and the person forgets Continue | the dialog says when; Windows and Linux go on when the window is closed |
 | Windows: handles for the pipe, ending the browser politely | not tried so far |
 | A browser update changes a switch | the test with the real browser finds it |
 

@@ -7,6 +7,7 @@ use paguri_aws::LoginResponse;
 use paguri_core::address::{Address, AddressId};
 use paguri_core::session::{LoginRole, Session, SessionId, SessionKind};
 
+use crate::browser::Closed;
 use crate::integrations::{Answer, Owner, Task};
 use crate::sessions::{Place, Run, Runner};
 use crate::{About, Error, Event, Link};
@@ -106,8 +107,8 @@ impl Runner {
         }
     }
 
-    /// The person has logged in, or, without `by_person`, their browser has ended.
-    pub(crate) fn continue_login(&mut self, by_person: bool) {
+    /// The login is done, or, if it is not `expected`, the person has only closed the window.
+    pub(crate) fn continue_login(&mut self, expected: bool) {
         let waiting = self.integrations.window();
         let Some(window) = waiting.filter(|w| !w.getting) else {
             return;
@@ -119,15 +120,15 @@ impl Runner {
         let request = self.next_request();
         // The window ends with the task that it replaces, and the response waits for that.
         let task = self.spawn(async move { Answer::Response(request, response.await) });
-        self.integrations.get_response(request, by_person, task);
+        self.integrations.get_response(request, expected, task);
     }
 
-    pub(crate) fn window_ended(&mut self, request: u64, result: Result<(), Error>) {
+    pub(crate) fn window_ended(&mut self, request: u64, result: Result<Closed, Error>) {
         if !self.integrations.is_attempt(request) {
             return;
         }
         match result {
-            Ok(()) => self.continue_login(false),
+            Ok(closed) => self.continue_login(closed == Closed::LoggedIn),
             Err(error) => {
                 let Some((Owner::Address(id), _)) = self.integrations.end_attempt(request) else {
                     return;
@@ -141,7 +142,7 @@ impl Runner {
 
     pub(crate) fn response_came(&mut self, request: u64, result: Result<LoginResponse, Error>) {
         let ended = self.integrations.end_attempt(request);
-        let Some((Owner::Address(id), by_person)) = ended else {
+        let Some((Owner::Address(id), expected)) = ended else {
             return;
         };
         match result {
@@ -152,7 +153,7 @@ impl Runner {
                     self.note_login(id, false);
                 }
                 // Who closes the window has changed their mind.
-                if by_person || error != Error::LoginNotFinished {
+                if expected || error != Error::LoginNotFinished {
                     self.fail(About::Address(id), error);
                 }
             }
