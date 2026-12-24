@@ -615,6 +615,7 @@ pub fn with_active_session(folder: &Path) -> (Service, mpsc::UnboundedReceiver<E
     let service = Service::start(Config {
         folder: folder.join("paguri"),
         paths,
+        program: std::env::current_exe().unwrap(),
         source: Arc::new(|_, _| {
             Box::pin(async {
                 let ends_at = SystemTime::now() + Duration::from_secs(HOUR);

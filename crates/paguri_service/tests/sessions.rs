@@ -11,7 +11,11 @@ use paguri_core::aws_files::Paths;
 use paguri_core::keys::Keys;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Session, SessionId, SessionKind, State};
-use paguri_service::{Command, Commands, Config, Error, Event, Service, Snapshot, prepare};
+use paguri_core::workspace::Method;
+use paguri_service::{
+    Command, Commands, Config, Error, Event, HandedOut, Service, Snapshot, prepare,
+};
+use secrecy::ExposeSecret as _;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
@@ -64,6 +68,10 @@ impl App {
     }
 
     fn open(folder: tempfile::TempDir) -> Self {
+        Self::run_by(folder, std::env::current_exe().unwrap())
+    }
+
+    fn run_by(folder: tempfile::TempDir, program: PathBuf) -> Self {
         let paths = Paths::new(None, None, folder.path());
         let slept = Arc::new(Mutex::new(Duration::ZERO));
         let start = (SystemTime::now(), Instant::now());
@@ -72,6 +80,7 @@ impl App {
         let config = Config {
             folder: folder.path().join("paguri"),
             paths: paths.clone(),
+            program,
             source: Arc::new(move |_, session| {
                 let (reply, answer) = oneshot::channel();
                 asked.send((session, reply)).unwrap();
@@ -112,6 +121,25 @@ impl App {
 
     fn credentials(&self) -> String {
         fs::read_to_string(&self.paths.credentials).unwrap_or_default()
+    }
+
+    fn config(&self) -> String {
+        fs::read_to_string(&self.paths.config).unwrap_or_default()
+    }
+
+    /// As `paguri session generate` asks.
+    fn ask(&self, number: u64) -> mpsc::UnboundedReceiver<HandedOut> {
+        let (answer, answers) = mpsc::unbounded_channel();
+        self.send(Command::HandOut {
+            session: number,
+            answer,
+        });
+        answers
+    }
+
+    /// The access key, or why there is none.
+    async fn handed_out(&self, session: SessionId) -> Result<String, String> {
+        key(self.ask(session.number())).await
     }
 
     fn send(&self, command: Command) {
@@ -194,6 +222,12 @@ impl App {
         reply.send(Ok(self.keys(n, HOUR))).unwrap();
         self.state(session, State::Active).await;
     }
+}
+
+async fn key(mut answers: mpsc::UnboundedReceiver<HandedOut>) -> Result<String, String> {
+    let keys = answers.recv().await.expect("an answer")?;
+    let keys: serde_json::Value = serde_json::from_str(keys.expose_secret()).unwrap();
+    Ok(keys["AccessKeyId"].as_str().unwrap().into())
 }
 
 // Story 1
@@ -941,6 +975,7 @@ async fn a_newer_workspace_starts_nothing() {
     let config = Config {
         folder: folder.path().into(),
         paths: Paths::new(None, None, folder.path()),
+        program: std::env::current_exe().unwrap(),
         source: Arc::new(|_, _| Box::pin(async { Err(network()) })),
         sso: common::Aws::new(0, false).sso(),
         saml: common::saml(),
@@ -962,6 +997,7 @@ fn shutting_down_stops_every_session() {
     let service = Service::start(Config {
         folder: folder.path().join("paguri"),
         paths: paths.clone(),
+        program: std::env::current_exe().unwrap(),
         source: Arc::new(|_, session| {
             Box::pin(async move {
                 let value = || session.profile.as_str().to_owned().into();
@@ -1006,4 +1042,282 @@ fn shutting_down_stops_every_session() {
     assert!(paths.credentials.exists());
     service.shut_down();
     assert!(!paths.credentials.exists());
+}
+
+// 009
+
+const THEIRS: (&str, &str) = ("# mine\n[q]\na = b", "[profile p]\noutput = json");
+
+/// With `credential-process-method`.
+async fn asked_by_tools(credentials: &str, config: &str) -> App {
+    let mut app = App::with(credentials, config);
+    app.send(Command::SetMethod(Method::CredentialProcess));
+    assert_eq!(app.settle().await.method, Method::CredentialProcess);
+    app
+}
+
+/// No key is anywhere on disk.
+fn no_key(app: &App) {
+    for folder in [".aws", "paguri"] {
+        for file in fs::read_dir(app.folder.path().join(folder)).unwrap() {
+            let content = fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!content.contains("ASIA"), "{content}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn tools_ask_and_no_key_is_written() {
+    let mut app = asked_by_tools(THEIRS.0, THEIRS.1).await;
+    let session = app.add("Example Corp", "p").await;
+    app.activate(session, 1).await;
+    let config = app.config();
+    let lines: Vec<_> = config.lines().collect();
+    let command = format!("session generate {}", session.number());
+    assert!(lines[1].starts_with("credential_process = ") && lines[1].ends_with(&command));
+    assert_eq!(lines[2..], ["region = eu-west-1", "output = json"]);
+    assert_eq!(app.credentials(), THEIRS.0);
+    assert_eq!(app.handed_out(session).await.unwrap(), "ASIA1");
+    no_key(&app);
+
+    for n in 2..4 {
+        let (_, reply) = app.request().await;
+        reply.send(Ok(app.keys(n, HOUR))).unwrap();
+        app.settle().await;
+        assert_eq!(app.handed_out(session).await.unwrap(), format!("ASIA{n}"));
+        assert_eq!(app.config(), config, "a renewal writes nothing");
+    }
+    no_key(&app);
+    app.send(Command::Stop(session));
+    app.state(session, State::Inactive).await;
+    assert_eq!((&*app.credentials(), &*app.config()), THEIRS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn asking_asks_aws_for_nothing_while_the_keys_are_valid() {
+    for method in [Method::CredentialFile, Method::CredentialProcess] {
+        let mut app = App::new();
+        app.send(Command::SetMethod(method));
+        let session = app.add("a", "p").await;
+        app.activate(session, 1).await;
+        for _ in 0..100 {
+            assert_eq!(app.handed_out(session).await.unwrap(), "ASIA1");
+        }
+        assert!(app.requests.try_recv().is_err());
+        // The renewal of the last ten minutes is on its way, and stays the only one.
+        let (_, reply) = app.request().await;
+        for _ in 0..100 {
+            assert_eq!(app.handed_out(session).await.unwrap(), "ASIA1");
+        }
+        assert!(app.requests.try_recv().is_err());
+        reply.send(Ok(app.keys(2, HOUR))).unwrap();
+        app.settle().await;
+        assert_eq!(app.handed_out(session).await.unwrap(), "ASIA2");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_entry_in_the_config_file_follows_the_session() {
+    let mut app = asked_by_tools(THEIRS.0, THEIRS.1).await;
+    let (first, second) = two(&mut app).await;
+    app.activate(first, 1).await;
+    app.activate(second, 2).await;
+    let config = app.config();
+    assert_eq!(config.matches("credential_process").count(), 1);
+    assert!(config.contains(&format!("session generate {}\n", second.number())));
+    assert!(app.handed_out(first).await.is_err());
+
+    // Another region restarts it, another profile moves it.
+    let sessions = app.settle().await.sessions;
+    let mut session = sessions[1].0.clone();
+    session.region = "us-east-1".into();
+    app.send(Command::ChangeSession(session));
+    app.request().await.1.send(Ok(app.keys(3, HOUR))).unwrap();
+    app.state(second, State::Active).await;
+    assert!(app.config().contains("region = us-east-1\n"));
+    app.send(uses(second, "other"));
+    app.request().await.1.send(Ok(app.keys(4, HOUR))).unwrap();
+    app.state(second, State::Active).await;
+    assert!(app.config().starts_with(THEIRS.1));
+    assert!(app.config().contains("[profile other]\n"));
+    app.send(Command::ShutDown);
+    app.runner.await.unwrap();
+    let content = fs::read_to_string(&app.paths.config).unwrap();
+    assert_eq!(content, THEIRS.1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_region_of_the_person_is_asked_about() {
+    let config = "[profile p]\nregion = us-east-1\n";
+    let mut app = asked_by_tools("", config).await;
+    let session = app.add("a", "p").await;
+    app.start(session);
+    let question = question(&mut app).await;
+    assert!(app.requests.try_recv().is_err());
+    assert_eq!(app.config(), config);
+    app.send(Command::Start {
+        session,
+        agreement: Some(question.agreement),
+    });
+    app.request().await.1.send(Ok(app.keys(1, HOUR))).unwrap();
+    app.state(session, State::Active).await;
+    assert!(app.config().contains("eu-west-1") && !app.config().contains("us-east-1"));
+    assert_eq!(fs::read_to_string(&question.files[0].copy).unwrap(), config);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_method_stops_every_session() {
+    let mut app = App::with(THEIRS.0, THEIRS.1);
+    let active = app.add("a", "p").await;
+    let starting = app.add("b", "r").await;
+    app.activate(active, 1).await;
+    app.start(starting);
+    let (_, reply) = app.request().await;
+    app.send(Command::SetMethod(Method::CredentialFile));
+    let same = app.settle().await;
+    assert_eq!(states(&same), [State::Active, State::Pending]);
+
+    app.send(Command::SetMethod(Method::CredentialProcess));
+    let changed = app.settle().await;
+    assert_eq!(states(&changed), [State::Inactive, State::Inactive]);
+    assert_eq!((&*app.credentials(), &*app.config()), THEIRS);
+    let _ = reply.send(Ok(app.keys(2, HOUR)));
+    assert_eq!(states(&app.settle().await), [State::Inactive; 2]);
+
+    // Kept, also for the next start of Paguri.
+    app.activate(active, 3).await;
+    app.runner.abort();
+    let _ = app.runner.await;
+    let mut app = App::open(app.folder);
+    let snapshot = app.settle().await;
+    assert_eq!(snapshot.method, Method::CredentialProcess);
+    assert_eq!((&*app.credentials(), &*app.config()), THEIRS, "cleaned up");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_entry_that_could_not_go_goes_at_the_next_start() {
+    let mut app = App::with(THEIRS.0, "");
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    let whole = app.credentials();
+    fs::write(&app.paths.credentials, format!("stray\n{whole}")).unwrap();
+    app.send(Command::SetMethod(Method::CredentialProcess));
+    let error = app.failure().await;
+    assert!(matches!(error, Error::Core(_)), "{error:?}");
+    fs::write(&app.paths.credentials, whole).unwrap();
+    app.activate(session, 2).await;
+    assert_eq!(app.credentials(), THEIRS.0, "tools would prefer its keys");
+    no_key(&app);
+}
+
+#[tokio::test(start_paused = true)]
+async fn says_why_there_are_no_keys() {
+    let mut app = asked_by_tools("", "").await;
+    let session = app.add("Example\u{a0}Corp", "p").await;
+    let off = "Example\u{a0}Corp is not active. Start it in Paguri, then try again.";
+    assert_eq!(app.handed_out(session).await.unwrap_err(), off);
+    app.start(session);
+    let (_, reply) = app.request().await;
+    assert_eq!(app.handed_out(session).await.unwrap_err(), off, "starting");
+    reply.send(Ok(app.keys(1, HOUR))).unwrap();
+    app.state(session, State::Active).await;
+    let gone = key(app.ask(99)).await.unwrap_err();
+    assert_eq!(
+        gone,
+        "Paguri does not have this session any more. Start one with this profile, then try again."
+    );
+
+    // The keys end without a network, which stops nothing.
+    answer_all(&mut app, 2 * HOUR, network).await;
+    assert_eq!(
+        app.handed_out(session).await.unwrap_err(),
+        "The keys have ended and Paguri cannot reach AWS. Try again when the network is back."
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_sleep_tools_wait_for_the_new_keys() {
+    let mut app = asked_by_tools("", "").await;
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.sleep(8 * HOUR);
+    let asked_at = Instant::now();
+    let waiting: Vec<_> = (0..10).map(|_| app.ask(session.number())).collect();
+    let (_, reply) = app.request().await;
+    assert!(asked_at.elapsed() < SECOND, "not at the next look");
+    // The network needs a moment after waking, and that is no answer yet.
+    reply.send(Err(network())).unwrap();
+    let (_, reply) = app.request().await;
+    assert!(app.requests.try_recv().is_err(), "one request for all");
+    reply.send(Ok(app.keys(2, HOUR))).unwrap();
+    for answers in waiting {
+        assert_eq!(key(answers).await.unwrap(), "ASIA2");
+    }
+    assert!(asked_at.elapsed() < 20 * SECOND);
+}
+
+#[tokio::test(start_paused = true)]
+async fn tools_that_wait_hear_why_it_was_for_nothing() {
+    for stops in [true, false] {
+        let mut app = asked_by_tools("", "").await;
+        let session = app.add("a", "p").await;
+        app.activate(session, 1).await;
+        app.sleep(8 * HOUR);
+        let waiting = app.ask(session.number());
+        let (_, reply) = app.request().await;
+        if stops {
+            app.send(Command::Stop(session));
+        } else {
+            reply.send(Err(refused())).unwrap();
+        }
+        assert_eq!(
+            key(waiting).await.unwrap_err(),
+            "a is not active. Start it in Paguri, then try again."
+        );
+    }
+    // A network that does not come back within the minute after waking.
+    let mut app = asked_by_tools("", "").await;
+    let session = app.add("a", "p").await;
+    app.activate(session, 1).await;
+    app.sleep(8 * HOUR);
+    let waiting = app.ask(session.number());
+    answer_all(&mut app, 2 * MINUTE, network).await;
+    let why = key(waiting).await.unwrap_err();
+    assert!(
+        why.starts_with("The keys have ended and Paguri cannot"),
+        "{why}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_program_that_cannot_be_run_starts_nothing() {
+    let folder = || {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join(".aws")).unwrap();
+        folder
+    };
+    let (gone, odd) = (folder(), folder());
+    let program = gone.path().join("moved");
+    let mut app = App::run_by(gone, program);
+    let session = app.add("a", "p").await;
+    // Nobody runs it with the other method.
+    app.activate(session, 1).await;
+    app.send(Command::SetMethod(Method::CredentialProcess));
+    app.start(session);
+    assert_eq!(app.failure().await, Error::ProgramGone);
+    assert!(app.requests.try_recv().is_err());
+    assert_eq!((app.credentials(), app.config()), ("".into(), "".into()));
+
+    let program = odd.path().join("a#b");
+    fs::write(&program, "").unwrap();
+    let mut app = App::run_by(odd, program);
+    app.send(Command::SetMethod(Method::CredentialProcess));
+    let session = app.add("a", "p").await;
+    app.start(session);
+    assert_eq!(
+        app.failure().await,
+        Error::Core(paguri_core::Error::PathNotUsable)
+    );
+    assert!(app.requests.try_recv().is_err());
+    assert_eq!(app.config(), "");
 }

@@ -71,6 +71,7 @@ impl App {
         let config = Config {
             folder: folder.path().join("paguri"),
             paths: paths.clone(),
+            program: std::env::current_exe().unwrap(),
             source: saml.source(sso.source()),
             sso,
             saml,

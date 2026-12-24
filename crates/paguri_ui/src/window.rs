@@ -130,6 +130,7 @@ pub fn log_in(snapshot: &Snapshot, number: u64) -> Option<Command> {
 /// The button that agrees to a question.
 #[derive(Clone, Copy)]
 pub(crate) enum Agree {
+    Change,
     Delete,
     LogOut,
     Replace,
@@ -368,9 +369,7 @@ impl MainWindow {
     pub(crate) fn names_of(&self, wanted: impl Fn(&Session) -> bool) -> Vec<SharedString> {
         let sessions = self.snapshot.iter().flat_map(|s| &s.sessions);
         let sessions = sessions.filter(|(s, _)| wanted(s));
-        sessions
-            .map(|(s, _)| messages::full_name(s).into())
-            .collect()
+        sessions.map(|(s, _)| list::full_name(s).into()).collect()
     }
 
     /// Its session may be away until the next login.
@@ -475,6 +474,7 @@ impl MainWindow {
         let (cancel, yes) = (cancel.tab_stop(true), yes.tab_stop(true));
         let first = cancel.clone();
         let name = match agree {
+            Agree::Change => "Change",
             Agree::Delete => "Delete",
             Agree::LogOut => "Log out",
             Agree::Replace => "Replace",
@@ -507,7 +507,7 @@ impl MainWindow {
                 })
                 .child(div().text_color(color(theme::MUTED)).child(content()))
                 .footer(match agree {
-                    Agree::Delete | Agree::LogOut => div()
+                    Agree::Change | Agree::Delete | Agree::LogOut => div()
                         .flex()
                         .justify_end()
                         .gap(px(8.))

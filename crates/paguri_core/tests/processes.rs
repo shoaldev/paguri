@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use paguri_core::aws_files::{Paths, Put, Renewed, clean_up, put, remove, renew};
+use paguri_core::aws_files::{Entry, Paths, Put, Renewed, clean_up, put, remove, renew};
 use paguri_core::keys::Keys;
 use paguri_core::profile::ProfileName;
 use paguri_core::workspace::Store;
@@ -68,7 +68,16 @@ fn two_processes_lose_no_change() {
 fn writes_500_times() {
     let (folder, profile) = given();
     let (mut store, paths) = open(&folder);
-    let written = patiently(|| put(&mut store, &paths, &profile, &keys(0), "eu-west-1", None));
+    let written = patiently(|| {
+        put(
+            &mut store,
+            &paths,
+            &profile,
+            Entry::Keys(&keys(0)),
+            "eu-west-1",
+            None,
+        )
+    });
     assert_eq!(written, Put::Written);
     for n in 1..499 {
         let renewed = patiently(|| renew(&mut store, &paths, &profile, &keys(n)));
@@ -96,7 +105,15 @@ fn a_killed_process_leaves_a_whole_file() {
     let (mut store, paths) = open(folder.path());
     let profile = ProfileName::new("p").unwrap();
     let start = Instant::now();
-    put(&mut store, &paths, &profile, &keys(0), "eu-west-1", None).unwrap();
+    put(
+        &mut store,
+        &paths,
+        &profile,
+        Entry::Keys(&keys(0)),
+        "eu-west-1",
+        None,
+    )
+    .unwrap();
     renew(&mut store, &paths, &profile, &keys(1)).unwrap();
     remove(&mut store, &profile).unwrap();
     let writes = start.elapsed();
@@ -146,8 +163,71 @@ fn writes_until_killed() {
     fs::write(folder.join("ready"), "").unwrap();
     let mut n = 0;
     loop {
-        put(&mut store, &paths, &profile, &keys(n), "eu-west-1", None).unwrap();
+        put(
+            &mut store,
+            &paths,
+            &profile,
+            Entry::Keys(&keys(n)),
+            "eu-west-1",
+            None,
+        )
+        .unwrap();
         renew(&mut store, &paths, &profile, &keys(n + 1)).unwrap();
+        if n % 3 == 0 {
+            remove(&mut store, &profile).unwrap();
+        }
+        n += 1;
+    }
+}
+
+/// The same for the entry in the config file (009).
+#[test]
+fn a_killed_process_leaves_a_whole_config_file() {
+    const CONFIG: &str = "[profile p]\noutput = json";
+    let folder = folder();
+    let path = folder.path().join(".aws/config");
+    fs::write(&path, CONFIG).unwrap();
+    let mut with_entry = 0;
+    for round in 0..12 {
+        let ready = folder.path().join("ready");
+        let _ = fs::remove_file(&ready);
+        let mut child = again("writes_commands_until_killed", folder.path(), "p");
+        while !ready.exists() {
+            assert!(child.try_wait().unwrap().is_none(), "it ended by itself");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(8 * round));
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let content = fs::read_to_string(&path).unwrap();
+        if content != CONFIG {
+            with_entry += 1;
+            let lines: Vec<_> = content.lines().collect();
+            assert!(lines[1].starts_with("credential_process = /x session generate "));
+            assert_eq!(
+                [lines[0], lines[2], lines[3]],
+                ["[profile p]", "region = eu-west-1", "output = json"]
+            );
+        }
+        let (mut store, paths) = open(folder.path());
+        assert_eq!(clean_up(&mut store, &paths).unwrap(), []);
+        assert_eq!(fs::read_to_string(&path).unwrap(), CONFIG);
+    }
+    assert!(with_entry > 0, "never killed with an entry in the file");
+}
+
+#[test]
+#[ignore = "started by a_killed_process_leaves_a_whole_config_file"]
+fn writes_commands_until_killed() {
+    let (folder, profile) = given();
+    let (mut store, paths) = open(&folder);
+    fs::write(folder.join("ready"), "").unwrap();
+    let mut n = 0;
+    loop {
+        let command = format!("/x session generate {n}");
+        let entry = Entry::Command(&command);
+        put(&mut store, &paths, &profile, entry, "eu-west-1", None).unwrap();
         if n % 3 == 0 {
             remove(&mut store, &profile).unwrap();
         }

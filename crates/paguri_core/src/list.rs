@@ -59,6 +59,14 @@ impl Column {
     }
 }
 
+/// With the role: sessions of one account have the same alias.
+pub fn full_name(session: &Session) -> String {
+    match Column::Role.text(session) {
+        "" => session.alias.clone(),
+        role => format!("{} · {role}", session.alias),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sort {
     pub column: Column,

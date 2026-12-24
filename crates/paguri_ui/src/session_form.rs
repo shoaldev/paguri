@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 use paguri_core::address::clean_url;
 use paguri_core::keys::{AccessKeys, check_key_id, check_secret};
+use paguri_core::list::full_name;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{
     Access, Assumer, Draft, Session, SessionId, SessionKind, account_of, check_alias,
@@ -25,7 +26,7 @@ use crate::assets::Icon;
 use crate::fields::{
     Changed, Named, Names, Pick, Regions, field, input, name_list, names, region_list, regions,
 };
-use crate::messages::{self, Message, StartsFrom, full_name};
+use crate::messages::{self, Message, StartsFrom};
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{button, on_click, quiet_button, turning};
 use crate::window::MainWindow;

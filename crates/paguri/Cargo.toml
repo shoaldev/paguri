@@ -11,6 +11,10 @@ paguri_aws.workspace = true
 paguri_core.workspace = true
 paguri_service.workspace = true
 paguri_ui.workspace = true
+secrecy.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

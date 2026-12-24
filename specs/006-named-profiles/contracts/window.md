@@ -47,7 +47,7 @@ Title Options, tabs General and Profiles with icon above text, Done, which `Esca
 | Section | Line | |
 |---|---|---|
 | Default Region | AWS Region | list with search. "For new sessions. Those you have keep theirs." |
-| AWS Credential Generation | Method | fixed: credential-file-method. "Works with every tool that reads the AWS files." |
+| AWS Credential Generation | Method | credential-file-method. "Works with every tool that reads the AWS files." Fixed here; a list since [009](../../009-credential-process/contracts/window.md) |
 | Color Theme | Color | fixed: One Dark Pro |
 
 **Profiles**

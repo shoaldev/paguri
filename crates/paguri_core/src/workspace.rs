@@ -19,6 +19,24 @@ const FILE: &str = "workspace.json";
 const LOCK: &str = "aws-files.lock";
 const DEFAULT_REGION: &str = "us-east-1";
 
+/// How tools get the keys. The names are those of Leapp (009).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Method {
+    /// Keys in the credentials file.
+    #[default]
+    #[serde(rename = "credential-file-method")]
+    CredentialFile,
+    /// An entry in the config file that asks Paguri.
+    #[serde(rename = "credential-process-method")]
+    CredentialProcess,
+}
+
+impl Method {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// An entry that Paguri wrote and has not taken out yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +50,9 @@ pub struct OwnedEntry {
     pub(crate) added_newline: bool,
     /// The file was not there.
     pub(crate) created_file: bool,
+    /// In the config file, where a section is named `profile name`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) config: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +61,8 @@ pub struct Workspace {
     version: u32,
     next_id: u64,
     default_region: String,
+    #[serde(default, skip_serializing_if = "Method::is_default")]
+    method: Method,
     profiles: Vec<ProfileName>,
     integrations: Vec<Integration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -54,6 +77,7 @@ impl Default for Workspace {
             version: VERSION,
             next_id: 1,
             default_region: DEFAULT_REGION.into(),
+            method: Method::default(),
             profiles: vec![ProfileName::default()],
             integrations: Vec::new(),
             addresses: Vec::new(),
@@ -73,6 +97,14 @@ impl Workspace {
         check_region(&region)?;
         self.default_region = region;
         Ok(())
+    }
+
+    pub fn method(&self) -> Method {
+        self.method
+    }
+
+    pub fn set_method(&mut self, method: Method) {
+        self.method = method;
     }
 
     pub fn profiles(&self) -> &[ProfileName] {
@@ -637,6 +669,44 @@ mod tests {
     }
 
     #[test]
+    fn the_method_is_kept_and_the_default_is_not_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        for (method, written) in [
+            (Method::CredentialProcess, true),
+            (Method::CredentialFile, false),
+        ] {
+            let set = store.change(|w| {
+                w.set_method(method);
+                Ok(())
+            });
+            set.unwrap();
+            let content = fs::read_to_string(folder.path().join(FILE)).unwrap();
+            assert_eq!(content.contains("credential-process-method"), written);
+            assert_eq!(content.contains("method"), written);
+            let again = Store::open(folder.path()).unwrap();
+            assert_eq!(again.workspace().method(), method);
+        }
+    }
+
+    #[test]
+    fn an_entry_says_when_it_is_in_the_config_file() {
+        for config in [false, true] {
+            let entry = OwnedEntry {
+                file: "/x".into(),
+                profile: name("p"),
+                lines: Vec::new(),
+                added_newline: false,
+                created_file: false,
+                config,
+            };
+            let text = serde_json::to_string(&entry).unwrap();
+            assert_eq!(text.contains("config"), config);
+            assert_eq!(serde_json::from_str::<OwnedEntry>(&text).unwrap(), entry);
+        }
+    }
+
+    #[test]
     fn a_change_that_fails_changes_nothing() {
         let folder = tempfile::tempdir().unwrap();
         let mut store = Store::open(folder.path()).unwrap();
@@ -672,6 +742,7 @@ mod tests {
             whole.replace("us-east-1", "hidden value"),
             whole.replace("\"default\"", "\"hidden-value\""),
             whole.replace("\"owned\"", "\"hidden-value\""),
+            whole.replace("\"owned\"", "\"method\": \"hidden-value\", \"owned\""),
         ] {
             fs::write(&path, &content).unwrap();
             let error = Store::open(folder.path()).err().unwrap();

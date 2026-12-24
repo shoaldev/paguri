@@ -12,6 +12,7 @@ use paguri_core::aws_files::Paths;
 use paguri_core::keys::Keys;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{SessionId, SessionKind, State};
+use paguri_core::workspace::Method;
 use paguri_service::{Command, Commands, Config, Event, prepare};
 use tokio::sync::mpsc;
 
@@ -47,6 +48,7 @@ fn config(folder: &Path, during: Damage) -> Config {
     Config {
         folder: folder.join("paguri"),
         paths,
+        program: std::env::current_exe().unwrap(),
         source: Arc::new(move |_, _| {
             // Between the check and the write.
             damage(&seen, during);
@@ -64,7 +66,7 @@ fn config(folder: &Path, during: Damage) -> Config {
 }
 
 /// Runs a start and a stop, and gives everything that was said about them.
-async fn run(before: Damage, during: Damage, agree: bool) -> String {
+async fn run(method: Method, before: Damage, during: Damage, agree: bool) -> String {
     let folder = tempfile::tempdir().unwrap();
     let paths = Paths::new(None, None, folder.path());
     fs::create_dir(folder.path().join(".aws")).unwrap();
@@ -76,6 +78,7 @@ async fn run(before: Damage, during: Damage, agree: bool) -> String {
     let mut events = commands.listen();
     let said = Arc::new(Mutex::new(String::new()));
     let session = add(&commands, &mut events).await;
+    commands.send(Command::SetMethod(method));
     start(&commands, session, None);
     loop {
         let event = events.recv().await.unwrap();
@@ -95,6 +98,13 @@ async fn run(before: Damage, during: Damage, agree: bool) -> String {
     }
     let workspace = folder.path().join("paguri").join("workspace.json");
     *said.lock().unwrap() += &fs::read_to_string(&workspace).unwrap();
+    // What a tool is told, for this session and one that is not there.
+    for session in [session.number(), 99] {
+        let (answer, mut answers) = mpsc::unbounded_channel();
+        commands.send(Command::HandOut { session, answer });
+        let answer = answers.recv().await.unwrap();
+        *said.lock().unwrap() += &format!("{answer:?}\n");
+    }
     commands.send(Command::ShutDown);
     runner.await.unwrap();
     while let Ok(event) = events.try_recv() {
@@ -149,8 +159,14 @@ async fn no_key_comes_out() {
         (None, Broken, false, "NotUnderstood"),
         (ReadOnly, None, false, "NotWritable"),
     ] {
-        let said = run(before, during, agree).await;
-        assert!(said.contains(expected), "{expected}: {said}");
-        assert!(!said.contains(SECRET), "{said}");
+        for method in [Method::CredentialFile, Method::CredentialProcess] {
+            // There only the config file is written.
+            if matches!(before, ReadOnly) && method == Method::CredentialProcess {
+                continue;
+            }
+            let said = run(method, before, during, agree).await;
+            assert!(said.contains(expected), "{expected}: {said}");
+            assert!(!said.contains(SECRET), "{said}");
+        }
     }
 }

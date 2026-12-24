@@ -1,4 +1,4 @@
-//! For developers: the window and the tray with made-up sessions and a made-up AWS (004 to 008 and 012,
+//! For developers: the window and the tray with made-up sessions and a made-up AWS (004 to 009 and 012,
 //! quickstart.md). Everything it writes, also its AWS files, is in `target/paguri-samples`. Cargo never puts an example into the program.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -14,7 +14,7 @@ use paguri_aws::{Client, LoginResponse};
 use paguri_core::aws_files::Paths;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Access, Assumer, Draft, SessionKind};
-use paguri_core::workspace::{Store, Workspace};
+use paguri_core::workspace::{Method, Store, Workspace};
 use paguri_service::browser::{Browser, Closed, Work};
 use paguri_service::iam::Iam;
 use paguri_service::keychain::Keychain;
@@ -24,7 +24,8 @@ use paguri_service::{Config, Service};
 use secrecy::SecretString;
 use serde_json::json;
 
-const USAGE: &str = "samples [how many, else the ten of the design] [offline | login-ends]";
+const USAGE: &str = "samples [how many, else the ten of the design] [offline | login-ends | process | \
+                     moved | odd-path]";
 /// With `offline`: when AWS Single Sign-On cannot be reached. The keys are renewed after a minute.
 const OFFLINE: std::ops::Range<Duration> = Duration::from_secs(45)..Duration::from_secs(240);
 const SHORT_KEYS: Duration = Duration::from_secs(11 * 60);
@@ -115,10 +116,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(count) => count.parse().map_err(|_| USAGE)?,
         None => SAMPLES.len(),
     };
-    let (keys, login, offline) = match args.next().as_deref() {
+    let mode = args.next();
+    let (keys, login, offline) = match mode.as_deref() {
         None => (HOUR, 8 * HOUR, false),
         Some("offline") => (SHORT_KEYS, 8 * HOUR, true),
         Some("login-ends") => (HOUR, SHORT_LOGIN, false),
+        Some("process" | "moved" | "odd-path") => (HOUR, 8 * HOUR, false),
         Some(_) => return Err(USAGE.into()),
     };
     let begin = Instant::now();
@@ -129,9 +132,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     fs::create_dir_all(folder.join(".aws"))?;
     fs::write(folder.join(".aws/credentials"), SOMEBODY_ELSES)?;
+    // With `credential-process-method`, but nothing here answers the tools.
+    let odd = folder.join("a#b");
+    let program = match mode.as_deref() {
+        Some("moved") => folder.join("moved"),
+        Some("odd-path") => {
+            fs::write(&odd, "")?;
+            odd
+        }
+        _ => std::env::current_exe()?,
+    };
     let keychain = Memory::default();
     let mut store = Store::open(&folder)?;
     store.change(|workspace| fill(workspace, count))?;
+    if matches!(mode.as_deref(), Some("process" | "moved" | "odd-path")) {
+        store.change(|workspace| {
+            workspace.set_method(Method::CredentialProcess);
+            Ok(())
+        })?;
+    }
     let sessions = store.workspace().sessions().iter();
     for user in sessions.filter(|s| matches!(s.kind, SessionKind::IamUser { .. })) {
         let id = user.id().number();
@@ -161,6 +180,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let service = Service::start(Config {
         paths: Paths::new(None, None, &folder),
+        program,
         folder: folder.clone(),
         source: iam.source(saml.source(sso.source())),
         sso,

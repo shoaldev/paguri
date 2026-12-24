@@ -3,6 +3,7 @@
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
+use jiff::Timestamp;
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::{Error, Result};
@@ -14,8 +15,8 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
 /// A try that finds no network costs almost nothing, and the network may be back at any moment.
 const LONGEST_PAUSE_OFFLINE: Duration = Duration::from_secs(15);
 
-/// Keys of a session. In memory and in the credentials file; those that an MFA code gave also in the
-/// keychain.
+/// Keys of a session. In memory, and with `credential-file-method` in the credentials file; those that
+/// an MFA code gave also in the keychain.
 #[derive(Clone)]
 pub struct Keys {
     pub(crate) access_key_id: SecretString,
@@ -60,6 +61,22 @@ impl Keys {
 
     pub fn session_token(&self) -> &SecretString {
         &self.session_token
+    }
+
+    /// One line of JSON, as AWS tools want it from a `credential_process` (009, contracts/command.md).
+    pub fn for_tools(&self) -> SecretString {
+        // Whole seconds, and never later than the real end.
+        let end = self.ends_at.duration_since(SystemTime::UNIX_EPOCH);
+        let end = i64::try_from(end.unwrap_or_default().as_secs()).ok();
+        let end = end.and_then(|end| Timestamp::from_second(end).ok());
+        let output = serde_json::json!({
+            "Version": 1,
+            "AccessKeyId": self.access_key_id.expose_secret(),
+            "SecretAccessKey": self.secret_access_key.expose_secret(),
+            "SessionToken": self.session_token.expose_secret(),
+            "Expiration": end.unwrap_or(Timestamp::MAX).to_string(),
+        });
+        output.to_string().into()
     }
 }
 
@@ -166,6 +183,29 @@ mod tests {
         for value in ["", "a\nb", "a\r", "a\0", "a b"] {
             assert!(keys(value).is_err(), "{value:?}");
         }
+    }
+
+    #[test]
+    fn tools_get_one_line_of_json() {
+        let part = Duration::from_millis(1_798_126_800_999);
+        let keys = Keys::new(
+            "ASIAEXAMPLE".into(),
+            "a/b+c\"d".into(),
+            "token".into(),
+            SystemTime::UNIX_EPOCH + part,
+        );
+        let text = keys.unwrap().for_tools();
+        assert!(!text.expose_secret().contains('\n'));
+        let output: serde_json::Value = serde_json::from_str(text.expose_secret()).unwrap();
+        let expected = serde_json::json!({
+            "Version": 1,
+            "AccessKeyId": "ASIAEXAMPLE",
+            "SecretAccessKey": "a/b+c\"d",
+            "SessionToken": "token",
+            "Expiration": "2026-12-24T15:40:00Z",
+        });
+        assert_eq!(output, expected);
+        assert!(!format!("{text:?}").contains("ASIA"));
     }
 
     #[test]

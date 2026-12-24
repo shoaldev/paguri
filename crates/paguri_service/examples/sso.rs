@@ -62,6 +62,7 @@ fn run() -> Result<()> {
             variable("AWS_CONFIG_FILE").as_deref(),
             &home,
         ),
+        program: std::env::current_exe()?,
         source: sso.source(),
         sso: sso.clone(),
         saml: Saml::new(SystemBrowser::default(), Client::new, &folder),

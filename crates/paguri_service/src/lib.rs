@@ -26,7 +26,7 @@ use paguri_core::integration::{Integration, IntegrationId};
 use paguri_core::keys::{AccessKeys, Keys};
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Draft, LoginRole, Session, SessionId, SessionKind, State};
-use paguri_core::workspace::{Store, Workspace};
+use paguri_core::workspace::{Method, Store, Workspace};
 use secrecy::SecretString;
 use tokio::sync::mpsc;
 
@@ -46,6 +46,8 @@ pub struct Config {
     /// Where `workspace.json` is.
     pub folder: PathBuf,
     pub paths: Paths,
+    /// Of this app: AWS tools run it for the keys with `credential-process-method`.
+    pub program: PathBuf,
     pub source: Source,
     /// Logs in to the integrations and lists their roles.
     pub sso: Sso,
@@ -56,6 +58,10 @@ pub struct Config {
     /// The clock of the system; tests pass their own.
     pub now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
+
+/// Keys as AWS tools want them, or one sentence that says why there are none (009,
+/// contracts/command.md).
+pub type HandedOut = Result<SecretString, String>;
 
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -149,6 +155,14 @@ pub enum Command {
     DeleteProfile(ProfileName),
     /// For sessions that are added later.
     SetDefaultRegion(String),
+    /// Every session that runs or starts stops first.
+    SetMethod(Method),
+    /// From `paguri session generate`, with the number of a session. The answer can take as long as a
+    /// renewal; none comes when the service ends.
+    HandOut {
+        session: u64,
+        answer: mpsc::UnboundedSender<HandedOut>,
+    },
     Start {
         session: SessionId,
         /// From the question that was answered with yes.
@@ -312,6 +326,7 @@ pub struct Snapshot {
     pub needs_login: bool,
     pub profiles: Vec<ProfileName>,
     pub default_region: String,
+    pub method: Method,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -339,6 +354,8 @@ pub enum Error {
     CodeNeeded,
     #[error("Paguri runs already and does not answer. End it, then start it again")]
     AlreadyRuns,
+    #[error("Paguri was moved or removed. Quit it and open it again")]
+    ProgramGone,
     #[error("Edit the session and fill in the access keys")]
     NoAccessKeys,
     #[error("The session it starts from is not allowed any more")]
@@ -399,7 +416,8 @@ impl Error {
             | Self::NoBrowser
             | Self::LoginWindowOpen
             | Self::AlreadyRuns
-            | Self::Core(Core::NewerWorkspace { .. }) => Kind::Unexpected,
+            | Self::ProgramGone
+            | Self::Core(Core::NewerWorkspace { .. } | Core::PathNotUsable) => Kind::Unexpected,
         }
     }
 

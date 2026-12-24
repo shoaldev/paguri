@@ -24,7 +24,7 @@ use paguri_core::keys::{AccessKeys, Keys};
 use paguri_core::layout::Layout;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Access, Assumer, Draft, Session, SessionId, SessionKind, State};
-use paguri_core::workspace::Store;
+use paguri_core::workspace::{Method, Store};
 use paguri_service::{Command, Commands, Config, Error, prepare};
 use tokio::sync::{mpsc, oneshot};
 
@@ -145,6 +145,7 @@ impl<'a> Harness<'a> {
         let config = Config {
             folder: data.clone(),
             paths: Paths::new(None, None, folder.path()),
+            program: std::env::current_exe().unwrap(),
             source: iam.source(saml.source(others)),
             sso: aws.sso(),
             saml,
@@ -1237,6 +1238,85 @@ fn a_default_region_applies_at_once(cx: &mut TestAppContext) {
     assert_eq!(region(&mut app), "eu-west-1");
     assert_eq!(app.profile_and_region("Audit").1, "us-east-1");
     assert!(app.has("Done"), "stays open");
+}
+
+// 009
+
+impl Harness<'_> {
+    /// What applies, and what Options shows.
+    fn method(&mut self) -> Method {
+        let method = self
+            .view
+            .read_with(self.cx, |v, _| v.snapshot.as_ref().unwrap().method);
+        let shown = self.act(|w, _| w.find_by_label("Method").value().map(ToOwned::to_owned));
+        let expected = match method {
+            Method::CredentialFile => "credential-file-method",
+            Method::CredentialProcess => "credential-process-method",
+        };
+        assert_eq!(shown.as_deref(), Some(expected));
+        method
+    }
+
+    fn set_method(&mut self, method: Method) {
+        self.send(Command::SetMethod(method));
+    }
+}
+
+#[gpui_kit::test]
+fn another_method_applies_at_once_when_nothing_runs(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Options");
+    assert_eq!(app.method(), Method::CredentialFile);
+    app.click("Method");
+    app.press("down enter");
+    assert_eq!(app.method(), Method::CredentialProcess);
+    assert!(app.has("Done") && !app.has("Change the method?"));
+    // The one that is chosen already.
+    app.click("Method");
+    app.press("enter");
+    assert_eq!(app.method(), Method::CredentialProcess);
+}
+
+#[gpui_kit::test]
+fn another_method_asks_before_it_stops_sessions(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.start("ReadOnly");
+    app.answer(Ok(()));
+    app.start("Audit");
+    let states = |app: &mut Harness| (app.state("ReadOnly"), app.state("Audit"));
+    assert_eq!(states(&mut app), (State::Active, State::Pending));
+    app.click("Options");
+    // General, IdP Url, Profiles, AWS Region, Method.
+    app.press("tab tab tab tab");
+    for keys in ["enter", "escape"] {
+        app.press("enter down enter");
+        assert!(app.has("Change the method?"));
+        app.press(keys);
+        app.closed();
+        assert!(app.has("Done") && !app.has("Change the method?"), "{keys}");
+        assert_eq!(app.method(), Method::CredentialFile, "{keys} is Cancel");
+        assert_eq!(states(&mut app), (State::Active, State::Pending));
+    }
+    app.press("enter down enter tab enter");
+    app.closed();
+    assert_eq!(app.method(), Method::CredentialProcess);
+    assert_eq!(states(&mut app), (State::Inactive, State::Inactive));
+    assert_eq!(app.credentials(), "");
+}
+
+#[gpui_kit::test]
+fn asks_before_it_takes_a_profile_out(cx: &mut TestAppContext) {
+    let mut app = Harness::with(cx, &SAMPLES, THEIRS);
+    app.set_method(Method::CredentialProcess);
+    app.act(|w, cx| w.double_click(("row", 2usize), cx));
+    assert!(app.has("Replace billing?"));
+    app.click("Replace");
+    assert_eq!(app.credentials(), THEIRS, "not before there are keys");
+    app.answer(Ok(()));
+    assert_eq!(app.state("Audit"), State::Active);
+    assert_eq!(app.credentials(), "");
+    let config = fs::read_to_string(app.folder.path().join(".aws/config")).unwrap();
+    assert!(config.starts_with("[profile billing]\n"));
 }
 
 #[gpui_kit::test]

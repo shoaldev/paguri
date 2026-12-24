@@ -1,8 +1,11 @@
-//! The program: where its data is, and the service that the window shows.
+//! The program: where its data is, the service that the window shows, and the command that AWS tools
+//! run for keys.
 
 use std::env;
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -15,18 +18,23 @@ use paguri_service::keychain::SystemKeychain;
 use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
 use paguri_service::{Config, Service};
+use secrecy::ExposeSecret as _;
 
 /// A development build must not meet the data of an installed one.
 const DEVELOPMENT: bool = cfg!(debug_assertions);
 
-fn main() {
+fn main() -> ExitCode {
     // Without a home folder: the current one. The window says what cannot be written.
     let home = env::home_dir().unwrap_or_default();
     let folder = folder(env::consts::OS, &home, |name| env::var_os(name));
+    let mut arguments = env::args_os().skip(1);
+    if arguments.next().is_some_and(|a| a == "session") {
+        return session(arguments, &folder);
+    }
     // Before anything else: the start of a service removes the entries of another copy.
     let instance = match instance::claim(&folder) {
         Ok(Claim::First(instance)) => Ok(instance),
-        Ok(Claim::Shown) => return,
+        Ok(Claim::Shown) => return ExitCode::SUCCESS,
         Err(error) => Err(error),
     };
     let service = instance.as_ref().map_err(Clone::clone);
@@ -36,6 +44,32 @@ fn main() {
         Ok(service)
     });
     paguri_ui::run(service, folder);
+    ExitCode::SUCCESS
+}
+
+/// `paguri session generate <number>`: the keys on the standard output, or one sentence on the error
+/// output (009, contracts/command.md). Never the app.
+fn session(arguments: impl Iterator<Item = OsString>, folder: &Path) -> ExitCode {
+    let arguments: Vec<_> = arguments.map(|a| a.into_string().ok()).collect();
+    let number = match &arguments[..] {
+        [Some(generate), Some(number)] if generate == "generate" => number.parse().ok(),
+        _ => None,
+    };
+    let answer = match number {
+        Some(number) => instance::keys(folder, number),
+        None => Err("Use: paguri session generate <number>".into()),
+    };
+    // A tool that does not read any more has no use for an error either.
+    match answer {
+        Ok(keys) => match writeln!(std::io::stdout(), "{}", keys.expose_secret()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        Err(sentence) => {
+            let _ = writeln!(std::io::stderr(), "{sentence}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn config(home: &Path, folder: &Path) -> Config {
@@ -59,6 +93,8 @@ fn config(home: &Path, folder: &Path) -> Config {
             env::var_os("AWS_CONFIG_FILE").as_deref(),
             home,
         ),
+        // Now: on Linux it has another name once an update replaced it.
+        program: env::current_exe().unwrap_or_default(),
         source: iam.source(saml.source(sso.source())),
         sso,
         saml,

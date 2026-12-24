@@ -89,6 +89,7 @@ impl App {
         let config = Config {
             folder: data,
             paths: paths.clone(),
+            program: std::env::current_exe().unwrap(),
             source: iam.source(saml.source(sso.source())),
             sso,
             saml,

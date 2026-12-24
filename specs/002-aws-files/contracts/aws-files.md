@@ -21,7 +21,7 @@ region = ap-southeast-1
 - A replaced entry keeps its place.
 - A renewal changes the three key lines where they are.
 - The file is replaced as a whole, mode 0600 on macOS and Linux. A missing folder is made with mode 0700.
-- Paguri never adds anything to the config file.
+- Paguri adds nothing to the config file, except with `credential-process-method` ([009](../../009-credential-process/contracts/aws-files.md)).
 
 ## When it asks
 

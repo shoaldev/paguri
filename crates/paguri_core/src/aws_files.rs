@@ -1,4 +1,4 @@
-//! The AWS credentials and config files on disk (002, contracts/aws-files.md).
+//! The AWS credentials and config files on disk (002 and 009, contracts/aws-files.md).
 
 pub mod document;
 
@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use crate::file;
 use crate::keys::Keys;
 use crate::profile::ProfileName;
-use crate::workspace::{OwnedEntry, Store};
+use crate::session::SessionId;
+use crate::workspace::{Method, OwnedEntry, Store};
 use crate::{Error, Result};
 use document::Document;
 
@@ -41,6 +42,48 @@ impl Paths {
     }
 }
 
+/// What tools find under the name of a profile.
+#[derive(Clone, Copy)]
+pub enum Entry<'a> {
+    /// In the credentials file.
+    Keys(&'a Keys),
+    /// In the config file: what `command_line` gives.
+    Command(&'a str),
+}
+
+impl Entry<'_> {
+    fn method(&self) -> Method {
+        match self {
+            Self::Keys(_) => Method::CredentialFile,
+            Self::Command(_) => Method::CredentialProcess,
+        }
+    }
+}
+
+/// Runs this program for the keys of a session (009, research R3).
+pub fn command_line(program: &Path, session: SessionId) -> Result<String> {
+    let program = program.to_str().and_then(|p| quoted(p, cfg!(windows)));
+    let program = program.ok_or(Error::PathNotUsable)?;
+    Ok(format!("{program} session generate {}", session.number()))
+}
+
+/// None for a path that some AWS tool would read in another way. They give it to `sh -c` or
+/// `cmd /C`, or take it apart themselves.
+fn quoted(path: &str, windows: bool) -> Option<String> {
+    // `cmd` drops the quotes when it finds one of its signs between them.
+    let refused = if windows { "%&<>()@^|,=" } else { "$`\\" };
+    let refuses = |c: char| c.is_control() || "\"#;".contains(c) || refused.contains(c);
+    if path.is_empty() || path.contains(refuses) {
+        return None;
+    }
+    let plain = |c: char| c.is_alphanumeric() || "/._-+:@\\".contains(c);
+    Some(if path.chars().all(plain) {
+        path.into()
+    } else {
+        format!("\"{path}\"")
+    })
+}
+
 /// Something Paguri did not write is in the way. Nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -54,7 +97,7 @@ pub struct ForeignFile {
     pub path: PathBuf,
     /// Where the copy is going to be.
     pub copy: PathBuf,
-    /// The config file, of which only the lines about the role and Single Sign-On go.
+    /// The config file, of which only the lines that are in the way go.
     pub config: bool,
 }
 
@@ -108,35 +151,54 @@ pub fn check(
     store: &mut Store,
     paths: &Paths,
     profile: &ProfileName,
+    method: Method,
+    region: &str,
     agreement: Option<&Agreement>,
 ) -> Result<Option<Question>> {
     let _lock = store.lock()?;
     let credentials = Content::read(&paths.credentials)?;
     let config = Content::read(&paths.config)?;
-    ask(store, paths, profile, agreement, &credentials, &config)
+    let found = find(store, paths, profile, method, region, &credentials, &config)?;
+    Ok(ask(paths, found, agreement))
 }
 
-fn ask(
+/// What Paguri did not write and tools would use instead of, or beside, its entry.
+fn find(
     store: &Store,
     paths: &Paths,
     profile: &ProfileName,
-    agreement: Option<&Agreement>,
+    method: Method,
+    region: &str,
     credentials: &Content,
     config: &Content,
-) -> Result<Option<Question>> {
-    let target = file::resolve(&paths.credentials)?;
-    let known = record(store, &target, profile).map_or(&[][..], |r| &r.lines);
-    let found = Agreement {
-        credentials: credentials.document.foreign(profile, known),
-        config: config.document.overriding(profile),
+) -> Result<Agreement> {
+    let known = |path, in_config| -> Result<_> {
+        let record = record(store, &file::resolve(path)?, profile, in_config);
+        Ok(record.map_or(&[][..], |r| &r.lines))
     };
+    let in_config = match method {
+        Method::CredentialFile => config.document.overriding(profile),
+        Method::CredentialProcess => {
+            let known = known(&paths.config, true)?;
+            config.document.in_the_way(profile, region, known)
+        }
+    };
+    let known = known(&paths.credentials, false)?;
+    Ok(Agreement {
+        credentials: credentials.document.foreign(profile, known),
+        config: in_config,
+    })
+}
+
+/// None if nothing was found, or the person agreed to just that.
+fn ask(paths: &Paths, found: Agreement, agreement: Option<&Agreement>) -> Option<Question> {
     let agreed = |found: &Option<String>, agreed: Option<&Option<String>>| {
         found.is_none() || Some(found) == agreed
     };
     if agreed(&found.credentials, agreement.map(|a| &a.credentials))
         && agreed(&found.config, agreement.map(|a| &a.config))
     {
-        return Ok(None);
+        return None;
     }
     let foreign = |path: &Path, config| ForeignFile {
         path: path.into(),
@@ -152,10 +214,10 @@ fn ask(
     if found.config.is_some() {
         files.push(foreign(&paths.config, true));
     }
-    Ok(Some(Question {
+    Some(Question {
         files,
         agreement: found,
-    }))
+    })
 }
 
 /// Writes the entry of a profile. An entry of ours is replaced, whichever session it was for; for
@@ -164,39 +226,68 @@ pub fn put(
     store: &mut Store,
     paths: &Paths,
     profile: &ProfileName,
-    keys: &Keys,
+    entry: Entry,
     region: &str,
     agreement: Option<&Agreement>,
 ) -> Result<Put> {
     let _lock = store.lock()?;
+    let method = entry.method();
+    let in_config = method == Method::CredentialProcess;
+    let path = if in_config {
+        // One that could not be taken out when the method changed: tools would prefer its keys.
+        let left = |e: &OwnedEntry| e.profile == *profile && !e.config;
+        if let Some(error) = take_out_all(store, left)?.pop() {
+            return Err(error);
+        }
+        &paths.config
+    } else {
+        &paths.credentials
+    };
     for _ in 0..TRIES {
         let mut credentials = Content::read(&paths.credentials)?;
         let mut config = Content::read(&paths.config)?;
-        if let Some(question) = ask(store, paths, profile, agreement, &credentials, &config)? {
+        let found = find(store, paths, profile, method, region, &credentials, &config)?;
+        let (foreign, in_the_way) = (found.credentials.is_some(), found.config.is_some());
+        if let Some(question) = ask(paths, found, agreement) {
             return Ok(Put::Ask(question));
         }
-        let folder = file::resolve(&paths.credentials)?;
-        file::make_folder(file::parent(&folder))?;
+        file::make_folder(file::parent(&file::resolve(path)?))?;
         // Again: the folder may not have been there.
-        let target = file::resolve(&paths.credentials)?;
-        let old = record(store, &target, profile).cloned();
+        let target = file::resolve(path)?;
+        let old = record(store, &target, profile, in_config).cloned();
 
         // Both copies before the first change.
-        let known = old.as_ref().map_or(&[][..], |r| &r.lines);
-        let foreign = credentials.document.foreign(profile, known).is_some();
         if foreign && let Some(bytes) = &credentials.bytes {
             keep_copy(&paths.credentials, bytes)?;
         }
-        let overriding = config.document.overriding(profile).is_some();
-        if overriding && let Some(bytes) = &config.bytes {
+        if in_the_way && let Some(bytes) = &config.bytes {
             keep_copy(&paths.config, bytes)?;
-            config.document.remove_overriding(profile);
-            if !config.write(&file::resolve(&paths.config)?)? {
-                continue;
-            }
         }
+        let known = old.as_ref().map_or(&[][..], |r| &r.lines);
+        let (content, written) = match entry {
+            Entry::Keys(keys) => {
+                if in_the_way {
+                    config.document.remove_overriding(profile);
+                    if !config.write(&file::resolve(&paths.config)?)? {
+                        continue;
+                    }
+                }
+                let written = credentials.document.put(profile, keys, region);
+                (&credentials, written)
+            }
+            Entry::Command(command) => {
+                if foreign {
+                    credentials.document.remove_foreign(profile);
+                    if !credentials.write(&file::resolve(&paths.credentials)?)? {
+                        continue;
+                    }
+                }
+                config.document.remove_in_the_way(profile, region, known);
+                let written = config.document.put_command(profile, command, region, known);
+                (&config, written)
+            }
+        };
 
-        let written = credentials.document.put(profile, keys, region);
         let mut new = OwnedEntry {
             file: target.clone(),
             profile: profile.clone(),
@@ -204,20 +295,19 @@ pub fn put(
             added_newline: written.added_newline
                 || written.replaced && old.as_ref().is_some_and(|r| r.added_newline),
             // The last of our entries to go takes the file along.
-            created_file: credentials.bytes.is_none()
+            created_file: content.bytes.is_none()
                 || store
                     .workspace()
                     .owned
                     .iter()
                     .any(|e| e.file == target && e.created_file),
+            config: in_config,
         };
-        if write_recorded(store, &credentials, old, &mut new)? {
+        if write_recorded(store, content, old, &mut new)? {
             return Ok(Put::Written);
         }
     }
-    Err(Error::InUse {
-        path: paths.credentials.clone(),
-    })
+    Err(Error::InUse { path: path.clone() })
 }
 
 /// Changes the keys of an entry that `put` wrote.
@@ -230,7 +320,7 @@ pub fn renew(
     let _lock = store.lock()?;
     for _ in 0..TRIES {
         let target = file::resolve(&paths.credentials)?;
-        let Some(old) = record(store, &target, profile).cloned() else {
+        let Some(old) = record(store, &target, profile, false).cloned() else {
             return Ok(Renewed::Changed);
         };
         let mut credentials = Content::read(&target)?;
@@ -282,9 +372,14 @@ pub fn clean_up(store: &mut Store, paths: &Paths) -> Result<Vec<Error>> {
     Ok(errors)
 }
 
-fn record<'a>(store: &'a Store, file: &Path, profile: &ProfileName) -> Option<&'a OwnedEntry> {
+fn record<'a>(
+    store: &'a Store,
+    file: &Path,
+    profile: &ProfileName,
+    config: bool,
+) -> Option<&'a OwnedEntry> {
     let mut owned = store.workspace().owned.iter();
-    owned.find(|e| e.file == file && e.profile == *profile)
+    owned.find(|e| e.file == file && e.profile == *profile && e.config == config)
 }
 
 /// Saves the record, then writes the file, so that a kill in between leaves nothing unknown. Until
@@ -297,7 +392,7 @@ fn write_recorded(
 ) -> Result<bool> {
     let with = |store: &Store, entry: Option<&OwnedEntry>| {
         let mut owned = store.workspace().owned.clone();
-        owned.retain(|e| e.file != new.file || e.profile != new.profile);
+        owned.retain(|e| e.file != new.file || e.profile != new.profile || e.config != new.config);
         owned.extend(entry.cloned());
         owned
     };
@@ -354,9 +449,12 @@ fn take_out(entry: &OwnedEntry) -> Result<Option<String>> {
         let Some(before) = &content.bytes else {
             return Ok(None);
         };
-        let heir = content
-            .document
-            .remove(&entry.profile, &entry.lines, entry.added_newline);
+        let heir = content.document.remove(
+            &entry.profile,
+            &entry.lines,
+            entry.added_newline,
+            entry.config,
+        );
         let after = content.document.to_bytes();
         if after == *before {
             return Ok(None);
@@ -435,11 +533,26 @@ mod tests {
 
         fn put(&mut self, n: u32, agreement: Option<&Agreement>) -> Result<Put> {
             let (store, paths) = (&mut self.store, &self.paths);
-            put(store, paths, &p(), &keys(n), "eu-west-1", agreement)
+            put(
+                store,
+                paths,
+                &p(),
+                Entry::Keys(&keys(n)),
+                "eu-west-1",
+                agreement,
+            )
         }
 
         fn ask(&mut self) -> Question {
-            let question = check(&mut self.store, &self.paths, &p(), None).unwrap();
+            let question = check(
+                &mut self.store,
+                &self.paths,
+                &p(),
+                Method::CredentialFile,
+                "eu-west-1",
+                None,
+            )
+            .unwrap();
             question.expect("a question")
         }
 
@@ -534,7 +647,7 @@ mod tests {
                     Some(text) => fs::write(&f.paths.credentials, text).unwrap(),
                 }
                 f.put(1, None).unwrap();
-                put(&mut f.store, &f.paths, &q, &keys(2), "x", None).unwrap();
+                put(&mut f.store, &f.paths, &q, Entry::Keys(&keys(2)), "x", None).unwrap();
                 for profile in order {
                     remove(&mut f.store, &profile).unwrap();
                 }
@@ -699,6 +812,189 @@ mod tests {
         fs::write(&f.paths.credentials, whole).unwrap();
         assert_eq!(clean_up(&mut f.store, &f.paths).unwrap(), []);
         assert_eq!(f.credentials(), "");
+    }
+
+    const COMMAND: &str = "/x/paguri session generate 1";
+
+    fn ask_paguri(f: &mut Fixture, region: &str, agreement: Option<&Agreement>) -> Result<Put> {
+        let entry = Entry::Command(COMMAND);
+        put(&mut f.store, &f.paths, &p(), entry, region, agreement)
+    }
+
+    fn question(f: &mut Fixture, region: &str) -> Option<Question> {
+        let method = Method::CredentialProcess;
+        check(&mut f.store, &f.paths, &p(), method, region, None).unwrap()
+    }
+
+    #[test]
+    fn no_keys_but_a_command() {
+        let (credentials, config) = ("[q]\na = b", "[profile p]\noutput = json\n[x]\ny = z");
+        let mut f = Fixture::with(credentials, config);
+        assert_eq!(question(&mut f, "eu-west-1"), None);
+        assert_eq!(ask_paguri(&mut f, "eu-west-1", None).unwrap(), Put::Written);
+        let lines = format!("credential_process = {COMMAND}\nregion = eu-west-1\n");
+        assert_eq!(
+            f.config(),
+            format!("[profile p]\n{lines}output = json\n[x]\ny = z")
+        );
+        assert_eq!(f.credentials(), credentials);
+        assert_eq!(ask_paguri(&mut f, "us-east-1", None).unwrap(), Put::Written);
+        assert_eq!(f.config().matches("credential_process").count(), 1);
+        assert!(f.config().contains("us-east-1") && !f.config().contains("eu-west-1"));
+        assert_eq!(f.store.workspace().owned.len(), 1);
+        remove(&mut f.store, &p()).unwrap();
+        assert_eq!(
+            (f.credentials(), f.config()),
+            (credentials.into(), config.into())
+        );
+        assert_eq!(f.names(), ["config", "credentials"]);
+        assert!(f.store.workspace().owned.is_empty());
+    }
+
+    #[test]
+    fn a_config_file_that_was_not_there_goes_again() {
+        let mut f = Fixture::new();
+        ask_paguri(&mut f, "eu-west-1", None).unwrap();
+        assert_eq!(f.names(), ["config"]);
+        remove(&mut f.store, &p()).unwrap();
+        assert!(f.names().is_empty());
+    }
+
+    #[test]
+    fn commands_come_out_in_any_order() {
+        let q = ProfileName::new("q").unwrap();
+        for original in ["", "[x]\na = b", "[x]\na = b\n[profile q]", "[profile p]"] {
+            for order in [[p(), q.clone()], [q.clone(), p()]] {
+                let mut f = Fixture::with("", original);
+                for profile in [p(), q.clone(), p()] {
+                    let entry = Entry::Command(COMMAND);
+                    put(&mut f.store, &f.paths, &profile, entry, "x", None).unwrap();
+                }
+                for profile in order {
+                    remove(&mut f.store, &profile).unwrap();
+                }
+                assert_eq!(f.config(), original);
+            }
+        }
+    }
+
+    #[test]
+    fn asks_about_everything_that_tools_would_prefer() {
+        let (credentials, config) = (
+            "[q]\n[p]\nregion = x\n",
+            "[profile p]\noutput = json\nregion = x\naws_access_key_id = y\n",
+        );
+        let mut f = Fixture::with(credentials, config);
+        let asked = question(&mut f, "eu-west-1").expect("a question");
+        let paths: Vec<_> = asked.files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(paths, [f.paths.credentials.clone(), f.paths.config.clone()]);
+        assert_eq!(
+            ask_paguri(&mut f, "eu-west-1", None).unwrap(),
+            Put::Ask(asked.clone())
+        );
+        assert_eq!(
+            (f.credentials(), f.config()),
+            (credentials.into(), config.into())
+        );
+
+        let put = ask_paguri(&mut f, "eu-west-1", Some(&asked.agreement));
+        assert_eq!(put.unwrap(), Put::Written);
+        let copies = asked.files.iter();
+        let copies: Vec<_> = copies
+            .map(|f| fs::read_to_string(&f.copy).unwrap())
+            .collect();
+        assert_eq!(copies, [credentials, config]);
+        assert_eq!(f.credentials(), "[q]\n");
+        assert_eq!(question(&mut f, "eu-west-1"), None, "asked once");
+        remove(&mut f.store, &p()).unwrap();
+        assert_eq!(f.config(), "[profile p]\noutput = json\n");
+        // Only the region matters now, and it is the same.
+        fs::write(&f.paths.config, "[profile p]\nregion = x\n").unwrap();
+        assert_eq!(question(&mut f, "x"), None);
+        assert!(question(&mut f, "y").is_some());
+    }
+
+    #[test]
+    fn keys_of_ours_go_before_the_command_comes() {
+        let mut f = Fixture::with("[q]\na = b", "");
+        f.put(1, None).unwrap();
+        assert_eq!(ask_paguri(&mut f, "eu-west-1", None).unwrap(), Put::Written);
+        assert_eq!(f.credentials(), "[q]\na = b");
+        // Back again, with the command still there: tools prefer the keys.
+        f.put(2, None).unwrap();
+        assert_eq!(f.store.workspace().owned.len(), 2);
+        remove(&mut f.store, &p()).unwrap();
+        assert_eq!(
+            (f.credentials(), f.config()),
+            ("[q]\na = b".into(), "".into())
+        );
+        assert!(f.store.workspace().owned.is_empty());
+    }
+
+    #[test]
+    fn the_next_start_takes_a_command_out() {
+        let config = "[profile p]\noutput = json";
+        let mut f = Fixture::with("", config);
+        ask_paguri(&mut f, "eu-west-1", None).unwrap();
+        f.store = Store::open(f.folder.path().join("paguri")).unwrap();
+        assert_eq!(clean_up(&mut f.store, &f.paths).unwrap(), []);
+        assert_eq!(f.config(), config);
+    }
+
+    #[test]
+    fn a_config_file_that_is_not_understood_gets_no_command() {
+        for (credentials, config) in [("hidden\n", ""), ("", "hidden\n")] {
+            let mut f = Fixture::with(credentials, config);
+            let error = ask_paguri(&mut f, "x", None).unwrap_err();
+            assert!(matches!(error, Error::NotUnderstood { line: 1, .. }));
+            assert_eq!(
+                (f.credentials(), f.config()),
+                (credentials.into(), config.into())
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_gets_quotes_when_it_needs_them() {
+        for (path, windows, expected) in [
+            ("/usr/bin/paguri", false, Some("/usr/bin/paguri")),
+            ("/Ứng dụng/paguri", false, Some("\"/Ứng dụng/paguri\"")),
+            ("/a (b)/it's/paguri", false, Some("\"/a (b)/it's/paguri\"")),
+            ("C:\\Apps\\paguri.exe", true, Some("C:\\Apps\\paguri.exe")),
+            ("C:\\My Apps\\p.exe", true, Some("\"C:\\My Apps\\p.exe\"")),
+            ("C:\\Program Files (x86)\\p.exe", true, None),
+            ("C:\\a%b\\p.exe", true, None),
+            ("/a%b/p", false, Some("\"/a%b/p\"")),
+            ("/a\\b", false, None),
+            ("", false, None),
+        ] {
+            assert_eq!(quoted(path, windows).as_deref(), expected, "{path}");
+        }
+        for refused in ["\"", "#", ";", "\n", "\0"] {
+            for windows in [false, true] {
+                assert_eq!(quoted(&format!("/a{refused}b"), windows), None);
+            }
+        }
+        for refused in ["$", "`"] {
+            assert_eq!(quoted(&format!("/a{refused}b"), false), None);
+        }
+        for refused in "&<>()@^|,=".chars() {
+            assert_eq!(quoted(&format!("C:\\a{refused}b"), true), None);
+        }
+    }
+
+    #[test]
+    fn the_command_names_program_and_session() {
+        let line = command_line(Path::new("/x/paguri"), SessionId(12)).unwrap();
+        assert_eq!(line, "/x/paguri session generate 12");
+        let error = command_line(Path::new("/x\n/paguri"), SessionId(12)).unwrap_err();
+        assert_eq!(error, Error::PathNotUsable);
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let path = Path::new(OsStr::from_bytes(b"/\xff/paguri"));
+            assert_eq!(command_line(path, SessionId(1)), Err(Error::PathNotUsable));
+        }
     }
 
     #[cfg(unix)]

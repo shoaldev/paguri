@@ -12,7 +12,9 @@ under a named profile of your choice (002 to 006). For a company that signs in w
 (012): it needs Chrome, Edge, Brave or Chromium, and you log in in a small window of it, which then
 closes by itself. IAM Role Chained assumes a role from another session, and IAM User keeps its access keys in
 the keychain and asks for an MFA code (007). Closing the window leaves Paguri in the tray, where it keeps the keys fresh, also after a sleep or
-without a network for a while, until you choose Quit (008). To look around without an AWS account, use
+without a network for a while, until you choose Quit (008). By default the keys are in the AWS credentials file;
+with `credential-process-method`, in Options, no key is on disk and your tools ask Paguri for them each
+time (009). To look around without an AWS account, use
 the made-up sessions below. The order of work is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#milestones).
 

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use gpui_kit::{App, Entity, Task};
 use paguri_core::list;
+use paguri_core::list::full_name;
 use paguri_core::session::{Session, SessionId, SessionKind, State};
 use paguri_service::Snapshot;
 use tokio::sync::mpsc;
@@ -14,7 +15,7 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::background::Background;
-use crate::messages::{full_name, sessions};
+use crate::messages::sessions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Click {

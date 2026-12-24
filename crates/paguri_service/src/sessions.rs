@@ -4,12 +4,13 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use paguri_core::address::AddressId;
-use paguri_core::aws_files::{self, Agreement, Put, Renewed};
+use paguri_core::aws_files::{self, Agreement, Entry, Put, Renewed};
 use paguri_core::integration::IntegrationId;
 use paguri_core::keys::{Keys, pause_after, pause_offline, renew_at};
+use paguri_core::list::full_name;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Session, SessionId, SessionKind, State};
-use paguri_core::workspace::{Store, Workspace};
+use paguri_core::workspace::{Method, Store, Workspace};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -18,7 +19,7 @@ use crate::addresses::Addresses;
 use crate::codes::Codes;
 use crate::integrations::{self, Integrations, Task};
 use crate::outage::Outage;
-use crate::{About, Command, Config, Error, Event, KeysFuture, Kind, Snapshot};
+use crate::{About, Command, Config, Error, Event, HandedOut, KeysFuture, Kind, Snapshot};
 
 /// Timers stand still while the computer sleeps, so the clock is looked at instead.
 const LOOK_AT_THE_CLOCK: Duration = Duration::from_secs(10);
@@ -28,6 +29,24 @@ const LATE_RENEWAL: Duration = Duration::from_secs(60);
 const JUMP: Duration = Duration::from_secs(60);
 /// How long after waking a failure that may pass stops no session: the network needs a moment.
 const AFTER_WAKING: Duration = Duration::from_secs(60);
+
+const NOT_THERE: &str = "Paguri does not have this session any more. Start one with this profile, then \
+                         try again.";
+
+/// For a tool in a terminal, as one line.
+fn not_active(session: &str) -> String {
+    let session = session.replace(char::is_control, " ");
+    format!("{session} is not active. Start it in Paguri, then try again.")
+}
+
+/// `error`: why there are no new keys. The window says more about it.
+fn ended(error: &Error) -> String {
+    let why = match error.kind() {
+        Kind::NoNetwork => "Paguri cannot reach AWS. Try again when the network is back.",
+        _ => "there are no new ones. Paguri says why.",
+    };
+    format!("The keys have ended and {why}")
+}
 
 pub struct Runner {
     pub(crate) config: Config,
@@ -107,7 +126,7 @@ pub(crate) enum Run {
 impl Run {
     pub(crate) fn ends_at(&self) -> Option<SystemTime> {
         match self {
-            Self::Active(active) => Some(active.ends_at),
+            Self::Active(active) => Some(active.keys.ends_at()),
             Self::Pending { .. } => None,
         }
     }
@@ -115,12 +134,14 @@ impl Run {
 
 pub(crate) struct Active {
     profile: ProfileName,
-    ends_at: SystemTime,
+    keys: Keys,
     renew_at: SystemTime,
     failures: u32,
     /// Of the last try.
     failure: Option<Error>,
     renewal: Option<Renewal>,
+    /// Tools that asked after the keys ended.
+    waiting: Vec<mpsc::UnboundedSender<HandedOut>>,
 }
 
 /// Keys that are on their way.
@@ -143,14 +164,21 @@ struct Renewal {
 }
 
 impl Active {
-    fn new(profile: ProfileName, now: SystemTime, keys: &Keys) -> Self {
+    fn new(profile: ProfileName, now: SystemTime, keys: Keys) -> Self {
         Self {
             profile,
-            ends_at: keys.ends_at(),
             renew_at: renew_at(now, keys.ends_at()),
             failures: 0,
             failure: None,
             renewal: None,
+            waiting: Vec::new(),
+            keys,
+        }
+    }
+
+    fn answer(&mut self, answer: &HandedOut) {
+        for tool in self.waiting.drain(..) {
+            let _ = tool.send(answer.clone());
         }
     }
 
@@ -297,6 +325,8 @@ impl Runner {
             Command::SetDefaultRegion(region) => {
                 self.change(|w| w.set_default_region(region));
             }
+            Command::SetMethod(method) => self.set_method(method),
+            Command::HandOut { session, answer } => self.hand_out(session, answer),
             Command::Start { session, agreement } => self.start(session, agreement),
             Command::Stop(session) => self.stop(session),
             Command::Woke => {
@@ -366,9 +396,21 @@ impl Runner {
         if leaves {
             return;
         }
+        // Before a login or a question that would be for nothing.
+        if let Err(error) = self.command_line(id) {
+            return self.fail(About::Session(id), error);
+        }
         let profile = &session.profile;
-        let paths = &self.config.paths;
-        match aws_files::check(&mut self.store, paths, profile, agreement.as_ref()) {
+        let method = self.store.workspace().method();
+        let checked = aws_files::check(
+            &mut self.store,
+            &self.config.paths,
+            profile,
+            method,
+            &session.region,
+            agreement.as_ref(),
+        );
+        match checked {
             Err(error) => return self.fail(About::Session(id), error),
             Ok(Some(question)) => {
                 return self.send(Event::AskToReplace {
@@ -402,6 +444,60 @@ impl Runner {
         if let Some(address) = window {
             self.log_in_to(address);
         }
+    }
+
+    /// What AWS tools run for the keys of this session. None: they find the keys in a file.
+    fn command_line(&self, session: SessionId) -> Result<Option<String>, Error> {
+        if self.store.workspace().method() == Method::CredentialFile {
+            return Ok(None);
+        }
+        let program = &self.config.program;
+        if !program.exists() {
+            return Err(Error::ProgramGone);
+        }
+        Ok(Some(aws_files::command_line(program, session)?))
+    }
+
+    fn set_method(&mut self, method: Method) {
+        if self.store.workspace().method() == method {
+            return;
+        }
+        for session in self.runs.keys().copied().collect::<Vec<_>>() {
+            self.stop(session);
+        }
+        self.change(|w| {
+            w.set_method(method);
+            Ok(())
+        });
+    }
+
+    /// Asks AWS for nothing while the keys are valid (009, FR-006).
+    fn hand_out(&mut self, number: u64, answer: mpsc::UnboundedSender<HandedOut>) {
+        let now = (self.config.now)();
+        let mut sessions = self.store.workspace().sessions().iter();
+        let Some(session) = sessions.find(|s| s.id().number() == number) else {
+            let _ = answer.send(Err(NOT_THERE.into()));
+            return;
+        };
+        let (id, name) = (session.id(), full_name(session));
+        if self.ends_at(id).is_some_and(|end| end <= now) {
+            // The computer may have slept, and the next look can be ten seconds away.
+            self.look_for_a_jump();
+            self.look_at_the_clock();
+        }
+        let just_woke = self.just_woke();
+        let answered = match self.runs.get_mut(&id) {
+            Some(Run::Active(active)) if active.keys.ends_at() > now => Ok(active.keys.for_tools()),
+            Some(Run::Active(active)) => match &active.failure {
+                Some(error) if !just_woke => Err(ended(error)),
+                _ => {
+                    active.waiting.push(answer);
+                    return;
+                }
+            },
+            Some(Run::Pending { .. }) | None => Err(not_active(&name)),
+        };
+        let _ = answer.send(answered);
     }
 
     pub(crate) fn place(&self, session: &Session) -> Option<Place> {
@@ -579,11 +675,19 @@ impl Runner {
         if let Some(Place::Address(address)) = place {
             self.login_works(address);
         }
+        let command = match self.command_line(id) {
+            Ok(command) => command,
+            Err(error) => return self.fail(About::Session(id), error),
+        };
+        let entry = match &command {
+            Some(command) => Entry::Command(command),
+            None => Entry::Keys(&keys),
+        };
         let put = aws_files::put(
             &mut self.store,
             &self.config.paths,
             &profile,
-            &keys,
+            entry,
             &session.region,
             agreement.as_ref(),
         );
@@ -604,7 +708,7 @@ impl Runner {
             _ => None,
         });
         if let Some(stopped) = other {
-            self.runs.remove(&stopped);
+            self.forget(stopped);
             self.send(Event::StoppedByAnother {
                 stopped,
                 by: id,
@@ -612,7 +716,7 @@ impl Runner {
             });
         }
         self.stopped.remove(&id);
-        let active = Active::new(profile, now, &keys);
+        let active = Active::new(profile, now, keys);
         self.runs.insert(id, Run::Active(active));
     }
 
@@ -648,9 +752,17 @@ impl Runner {
         let failure: Error = match keys {
             Ok(keys) => {
                 let paths = &self.config.paths;
-                match aws_files::renew(&mut self.store, paths, &active.profile, &keys) {
+                let renewed = match workspace.method() {
+                    Method::CredentialFile => {
+                        aws_files::renew(&mut self.store, paths, &active.profile, &keys)
+                    }
+                    // Tools ask for them.
+                    Method::CredentialProcess => Ok(Renewed::Written),
+                };
+                match renewed {
                     Ok(Renewed::Written) => {
-                        *active = Active::new(active.profile.clone(), now, &keys);
+                        active.answer(&Ok(keys.for_tools()));
+                        *active = Active::new(active.profile.clone(), now, keys);
                         if let Some(Place::Address(address)) = place {
                             self.login_works(address);
                         }
@@ -673,11 +785,14 @@ impl Runner {
         };
         active.failures += 1;
         active.failure = Some(failure.clone());
+        if !just_woke {
+            active.answer(&Err(ended(&failure)));
+        }
         let offline = active.is_offline();
         let pause = if offline { pause_offline } else { pause_after };
         active.renew_at = now + pause(active.failures);
         let failures = active.failures;
-        let ended = now >= active.ends_at && !offline && !just_woke;
+        let ended = now >= active.keys.ends_at() && !offline && !just_woke;
         if let Some(Place::User(user)) = place
             && failure == Error::CodeNeeded
         {
@@ -767,7 +882,7 @@ impl Runner {
                 // network the session goes on, however long that takes (008, research R6).
                 None => {
                     let failed = active.failures > 0 && !active.is_offline();
-                    now >= active.ends_at && failed && !just_woke && !last_try
+                    now >= active.keys.ends_at() && failed && !just_woke && !last_try
                 }
             };
             if over {
@@ -775,7 +890,7 @@ impl Runner {
             } else if active.renewal.is_none()
                 && (now >= active.renew_at || last_try && active.failures > 0)
             {
-                let give_up_at = active.ends_at.max(now + LATE_RENEWAL);
+                let give_up_at = active.keys.ends_at().max(now + LATE_RENEWAL);
                 self.renew(id, give_up_at);
             }
         }
@@ -851,11 +966,23 @@ impl Runner {
 
     /// An entry that cannot be taken out now stays recorded; the next start tries again.
     pub(crate) fn stop(&mut self, id: SessionId) {
-        if let Some(Run::Active(active)) = self.runs.remove(&id)
+        if let Some(Run::Active(active)) = self.forget(id)
             && let Err(error) = aws_files::remove(&mut self.store, &active.profile)
         {
             self.fail(About::Session(id), error);
         }
+    }
+
+    /// Tools that wait for its keys get none.
+    fn forget(&mut self, id: SessionId) -> Option<Run> {
+        let mut run = self.runs.remove(&id)?;
+        if let Run::Active(active) = &mut run
+            && !active.waiting.is_empty()
+            && let Some(session) = self.store.workspace().session(id)
+        {
+            active.answer(&Err(not_active(&full_name(session))));
+        }
+        Some(run)
     }
 
     pub(crate) fn fail(&mut self, about: About, error: impl Into<Error>) {
@@ -893,6 +1020,7 @@ impl Runner {
             sessions: sessions.map(|s| (s.clone(), state(s))).collect(),
             profiles: workspace.profiles().to_vec(),
             default_region: workspace.default_region().into(),
+            method: workspace.method(),
         }
     }
 

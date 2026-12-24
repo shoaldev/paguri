@@ -9,8 +9,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{ORIGINAL, with_active_session};
-use paguri_service::instance::{Claim, Instance, claim};
+use paguri_service::instance::{Claim, Instance, claim, keys};
 use paguri_service::{Error, Event};
+use secrecy::ExposeSecret as _;
 
 const FOLDER: &str = "PAGURI_TEST_FOLDER";
 
@@ -161,5 +162,98 @@ fn who_says_nothing_or_something_else_holds_up_nobody() {
         assert!(answer.is_empty());
     }
     assert!(start.elapsed() < Duration::from_secs(4));
+    service.shut_down();
+}
+
+// 009
+
+/// The number of the session of `with_active_session`.
+const SESSION: u64 = 1;
+
+fn key(folder: &Path, session: u64) -> Result<String, String> {
+    let keys = keys(&folder.join("paguri"), session)?;
+    let keys: serde_json::Value = serde_json::from_str(keys.expose_secret()).unwrap();
+    Ok(keys["AccessKeyId"].as_str().unwrap().into())
+}
+
+#[test]
+fn another_process_gets_keys() {
+    let folder = tempfile::tempdir().unwrap();
+    let not_running = "Paguri is not running. Open it and start the session, then try again.";
+    assert_eq!(key(folder.path(), SESSION).unwrap_err(), not_running);
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+
+    let mut child = another(folder.path());
+    assert_eq!(key(folder.path(), SESSION).unwrap(), "ASIA1");
+    let why = key(folder.path(), 99).unwrap_err();
+    assert!(
+        why.starts_with("Paguri does not have this session"),
+        "{why}"
+    );
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        let all: Vec<_> = (0..50)
+            .map(|_| scope.spawn(|| key(folder.path(), SESSION)))
+            .collect();
+        for one in all {
+            assert_eq!(one.join().unwrap().unwrap(), "ASIA1");
+        }
+    });
+    assert!(start.elapsed() < Duration::from_secs(5));
+    #[cfg(windows)]
+    {
+        fs::write(folder.path().join("paguri/instance.pid"), "1").unwrap();
+        let why = key(folder.path(), SESSION).unwrap_err();
+        assert!(why.starts_with("Another program answers"), "{why}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // Its socket is still there.
+    assert_eq!(key(folder.path(), SESSION).unwrap_err(), not_running);
+}
+
+#[test]
+fn an_app_that_does_not_answer_is_not_one_that_does_not_run() {
+    let folder = tempfile::tempdir().unwrap();
+    let _instance = first(folder.path());
+    let why = key(folder.path(), SESSION).unwrap_err();
+    assert!(why.starts_with("Paguri does not answer"), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_question_that_is_none_is_closed() {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::UnixStream;
+
+    let folder = tempfile::tempdir().unwrap();
+    let instance = first(folder.path());
+    let mode = fs::metadata(folder.path().join("paguri")).unwrap();
+    assert_eq!(
+        mode.permissions().mode() & 0o777,
+        0o700,
+        "on a new computer"
+    );
+    let (service, _events) = with_active_session(folder.path());
+    instance.listen(service.commands().clone());
+    assert_eq!(key(folder.path(), SESSION).unwrap(), "ASIA1");
+    let long = format!("keys {}1\n", "0".repeat(100));
+    for question in [
+        "keys\n",
+        "keys \n",
+        "keys x\n",
+        "keys 1 \n",
+        "keys 1",
+        &long,
+    ] {
+        let socket = folder.path().join("paguri/paguri.sock");
+        let mut connection = UnixStream::connect(socket).unwrap();
+        connection.write_all(question.as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        // Closed, or reset because its question was not read whole.
+        let _ = connection.read_to_end(&mut answer);
+        assert!(answer.is_empty(), "{question}");
+    }
     service.shut_down();
 }

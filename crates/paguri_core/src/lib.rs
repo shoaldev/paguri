@@ -34,6 +34,11 @@ pub enum Error {
         line: usize,
         problem: &'static str,
     },
+    #[error(
+        "AWS tools cannot read the path of Paguri. Move it to a folder with letters, digits and \
+         spaces only"
+    )]
+    PathNotUsable,
     #[error("Sessions use this address: {}", sessions.join(", "))]
     AddressInUse { sessions: Vec<String> },
     #[error("{path} was written by a newer version of Paguri")]

@@ -1,14 +1,15 @@
-//! Options: the default region, the pages of companies and the named profiles. Everything applies at
-//! once (006 and 012, contracts/window.md).
+//! Options: the default region, how tools get the keys, the pages of companies and the named
+//! profiles. Everything applies at once (006, 009 and 012, contracts/window.md).
 
 use std::collections::HashMap;
 use std::hash::Hash;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::select::{SearchableVec, SelectEvent};
+use gpui_kit::component::searchable_list::SearchableListItem;
+use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{StyledExt as _, WindowExt as _};
+use gpui_kit::component::{IndexPath, StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _,
@@ -16,13 +17,15 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use paguri_core::address::{Address, AddressId, clean_url};
+use paguri_core::list::full_name;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::State;
+use paguri_core::workspace::Method;
 use paguri_service::{Command, Link};
 
 use crate::assets::{Icon, icon};
 use crate::fields::{Regions, below, field, fixed, name_input, region_list, regions};
-use crate::messages::{full_name, sessions};
+use crate::messages::sessions;
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{OnClick, button, on_click, pressable};
 use crate::window::{Agree, MainWindow};
@@ -31,6 +34,82 @@ use crate::window::{Agree, MainWindow};
 const HEIGHT: Pixels = px(340.);
 /// What the dialog has above and below them, and the window around it.
 const AROUND: Pixels = px(200.);
+
+/// A line in the list of methods, with what it means.
+#[derive(Clone)]
+struct Way(Method);
+
+impl Way {
+    const ALL: [Self; 2] = [
+        Self(Method::CredentialFile),
+        Self(Method::CredentialProcess),
+    ];
+
+    fn name(&self) -> &'static str {
+        match self.0 {
+            Method::CredentialFile => "credential-file-method",
+            Method::CredentialProcess => "credential-process-method",
+        }
+    }
+
+    fn in_list(&self) -> &'static str {
+        match self.0 {
+            Method::CredentialFile => {
+                "Short-lived keys in ~/.aws/credentials, renewed while the session is active. \
+                 Default."
+            }
+            Method::CredentialProcess => self.chosen(),
+        }
+    }
+
+    /// Below the field.
+    fn chosen(&self) -> &'static str {
+        match self.0 {
+            Method::CredentialFile => "Works with every tool that reads the AWS files.",
+            Method::CredentialProcess => {
+                "No keys on disk: tools ask Paguri each time. Some older tools and containers \
+                 cannot."
+            }
+        }
+    }
+}
+
+impl SearchableListItem for Way {
+    type Value = Method;
+
+    fn title(&self) -> SharedString {
+        self.name().into()
+    }
+
+    fn value(&self) -> &Method {
+        &self.0
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        // The list takes the height of the first line for all, before it knows the width.
+        div()
+            .h(px(58.))
+            .py(px(2.))
+            .whitespace_normal()
+            .child(
+                div()
+                    .line_height(px(20.))
+                    .text_color(color(theme::BRIGHT))
+                    .child(self.name()),
+            )
+            .child(
+                div()
+                    .text_px(12.)
+                    .line_height(px(17.))
+                    // The list allows one line.
+                    .line_clamp(2)
+                    .text_color(color(theme::MUTED))
+                    .child(self.in_list()),
+            )
+    }
+}
+
+type Ways = SelectState<SearchableVec<Way>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -203,19 +282,26 @@ pub struct Options {
     view: Entity<MainWindow>,
     tab: Tab,
     region: Entity<Regions>,
+    /// Shows what applies, not what waits for an answer.
+    method: Entity<Ways>,
     addresses: Names<AddressId>,
     profiles: Names<ProfileName>,
-    _changes: [Subscription; 4],
+    _changes: [Subscription; 5],
 }
 
 impl Options {
     fn new(
         view: Entity<MainWindow>,
         region: &str,
+        method: Method,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let region = regions(region, window, cx);
+        let row = Way::ALL.iter().position(|way| way.0 == method);
+        let row = row.map(|row| IndexPath::default().row(row));
+        let ways = SearchableVec::new(Way::ALL.to_vec());
+        let method = cx.new(|cx| SelectState::new(ways, row, window, cx));
         let addresses = Names::new("Add a new identity provider url", window, cx);
         let profiles = Names::new("Add a new named profile", window, cx);
         let on_field = |field, window: &mut Window, cx: &mut Context<Self>| {
@@ -230,8 +316,12 @@ impl Options {
             })
         };
         let changes = [
-            cx.observe(&view, |_, _, cx| cx.notify()),
+            cx.observe_in(&view, window, |this, _, window, cx| {
+                this.show_method(window, cx);
+                cx.notify();
+            }),
             cx.subscribe(&region, Self::on_region),
+            cx.subscribe_in(&method, window, Self::on_method),
             on_field(&addresses.field, window, cx),
             on_field(&profiles.field, window, cx),
         ];
@@ -239,6 +329,7 @@ impl Options {
             view,
             tab: Tab::General,
             region,
+            method,
             addresses,
             profiles,
             _changes: changes,
@@ -259,6 +350,43 @@ impl Options {
         if now != Some(region) {
             view.send(Command::SetDefaultRegion(region.to_string()));
         }
+    }
+
+    fn show_method(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.view.read(cx).snapshot.as_ref().map(|s| s.method);
+        if let Some(now) = now.filter(|now| self.method.read(cx).selected_value() != Some(now)) {
+            self.method
+                .update(cx, |list, cx| list.set_selected_value(&now, window, cx));
+        }
+    }
+
+    fn on_method(
+        &mut self,
+        _: &Entity<Ways>,
+        event: &SelectEvent<SearchableVec<Way>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let &SelectEvent::Confirm(Some(method)) = event else {
+            return;
+        };
+        // Until the service has changed it.
+        self.show_method(window, cx);
+        self.view.update(cx, |view, cx| {
+            let Some(snapshot) = view.snapshot.as_ref().filter(|s| s.method != method) else {
+                return;
+            };
+            let run = snapshot.sessions.iter();
+            let run = run.filter(|(_, state)| *state != State::Inactive);
+            let names: Vec<_> = run.map(|(s, _)| full_name(s)).collect();
+            let command = Command::SetMethod(method);
+            if names.is_empty() {
+                return view.send(command);
+            }
+            let content = move || listed("These sessions stop:", &names).into_any_element();
+            let title = "Change the method?".into();
+            view.ask(title, Agree::Change, content, command, window, cx);
+        });
     }
 
     /// Adds what is in the field, or gives a line this text.
@@ -419,7 +547,7 @@ impl Options {
         });
     }
 
-    fn general(&self) -> AnyElement {
+    fn general(&self, cx: &App) -> AnyElement {
         let heading = |name: &'static str| {
             div()
                 .mb(px(8.))
@@ -428,6 +556,14 @@ impl Options {
                 .child(name)
         };
         let region = region_list(&self.region, "AWS Region", false);
+        let method = self.method.read(cx).selected_value().copied();
+        let list = Select::new(&self.method)
+            .accessibility_label("Method")
+            .menu_width(px(378.))
+            .h(px(30.))
+            .bg(color(theme::SUNKEN));
+        // It would take all the height there is.
+        let list = div().h(px(30.)).child(list);
         div()
             .id("general-lines")
             .size_full()
@@ -442,9 +578,9 @@ impl Options {
             .child(heading("AWS Credential Generation"))
             .child(field(
                 "Method",
-                fixed("credential-file-method"),
+                list,
                 None,
-                Some("Works with every tool that reads the AWS files."),
+                method.map(|method| Way(method).chosen()),
             ))
             .child(heading("Color Theme"))
             .child(field("Color", fixed("One Dark Pro"), None, None))
@@ -697,7 +833,7 @@ fn in_use(names: Vec<String>, window: &mut Window, cx: &mut App) {
 impl Render for Options {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = match self.tab {
-            Tab::General => self.general(),
+            Tab::General => self.general(cx),
             Tab::Addresses => self.show_addresses(window, cx),
             Tab::Profiles => self.show_profiles(window, cx),
         };
@@ -751,10 +887,10 @@ impl MainWindow {
         if window.has_active_dialog(cx) {
             return;
         }
-        let region = snapshot.default_region.clone();
+        let (region, method) = (snapshot.default_region.clone(), snapshot.method);
         self.close_menu(window, cx);
         let view = cx.entity();
-        let options = cx.new(|cx| Options::new(view, &region, window, cx));
+        let options = cx.new(|cx| Options::new(view, &region, method, window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
             let escape = options.clone();
             dialog

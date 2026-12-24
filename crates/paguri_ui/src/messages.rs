@@ -12,7 +12,7 @@ use gpui_kit::{
 use jiff::ZonedDateTime;
 use paguri_core::address::AddressId;
 use paguri_core::integration::IntegrationId;
-use paguri_core::list::Column;
+use paguri_core::list::full_name;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Assumer, Session, SessionId, SessionKind, State, role_name};
 use paguri_service::{About, AwsError as Aws, Error, Event, Kind, Passed, Snapshot, Step};
@@ -379,6 +379,9 @@ pub fn failed(
             "Check them, and the clock of this computer.".into(),
         ),
         (Error::NoAccessKeys, _) => (true, "no access keys", sentence()),
+        (Error::ProgramGone | Error::Core(paguri_core::Error::PathNotUsable), _) => {
+            (true, "did not start", sentence())
+        }
         (Error::Aws(Aws::RoleRefused), _) => {
             let mut text =
                 format!("{starts_from} may not assume this role. Its trust policy must allow it.");
@@ -447,14 +450,6 @@ pub fn stopped_by_another(old: &Session, new: &Session, profile: &ProfileName) -
         format!("{} stopped", full_name(old)),
         format!("{} has the same named profile, {profile}.", full_name(new)),
     )
-}
-
-/// With the role: sessions of one account have the same alias.
-pub fn full_name(session: &Session) -> String {
-    match Column::Role.text(session) {
-        "" => session.alias.clone(),
-        role => format!("{} · {role}", session.alias),
-    }
 }
 
 fn titled(alias: Option<&str>, title: &str) -> String {
@@ -677,6 +672,19 @@ mod tests {
                 true,
                 "no access keys",
                 "Edit the session and fill in the access keys.",
+            ),
+            (
+                starting(Error::ProgramGone),
+                true,
+                "did not start",
+                "Paguri was moved or removed. Quit it and open it again.",
+            ),
+            (
+                starting(Core::PathNotUsable),
+                true,
+                "did not start",
+                "AWS tools cannot read the path of Paguri. Move it to a folder with letters, \
+                 digits and spaces only.",
             ),
             (
                 starting(Core::WrongInput("No")),

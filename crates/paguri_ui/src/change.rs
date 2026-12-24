@@ -14,6 +14,7 @@ use gpui_kit::{
 use paguri_core::aws_files::{ForeignFile, Question};
 use paguri_core::profile::ProfileName;
 use paguri_core::session::SessionId;
+use paguri_core::workspace::Method;
 use paguri_service::Command;
 
 use crate::fields::{Pick, Regions, field, region_list, regions};
@@ -266,7 +267,9 @@ impl MainWindow {
         self.close_question(session, window, cx);
         let home = std::env::home_dir();
         let files = question.files.iter();
-        let texts: Vec<_> = files.map(|f| texts(f, home.as_deref())).collect();
+        let method = self.snapshot.as_ref().map(|s| s.method);
+        let method = method.unwrap_or_default();
+        let texts: Vec<_> = files.map(|f| texts(f, method, home.as_deref())).collect();
         let command = Command::Start {
             session,
             agreement: Some(question.agreement),
@@ -282,21 +285,31 @@ impl MainWindow {
 type Sentence = (&'static str, String, &'static str);
 
 /// What happens to the file, and where its copy goes.
-fn texts(file: &ForeignFile, home: Option<&Path>) -> [Sentence; 2] {
+fn texts(file: &ForeignFile, method: Method, home: Option<&Path>) -> [Sentence; 2] {
     let path = short(&file.path, home);
-    let what = if file.config {
-        (
+    let what = match (method, file.config) {
+        (Method::CredentialFile, true) => (
             "Tools read this profile in ",
             path,
             " first. Starting this session takes its role and Single Sign-On settings out; the \
              rest stays.",
-        )
-    } else {
-        (
+        ),
+        (Method::CredentialFile, false) => (
             "You already have this profile in ",
             path,
             ". Starting this session replaces it.",
-        )
+        ),
+        (Method::CredentialProcess, true) => (
+            "You already have this profile in ",
+            path,
+            ". Starting this session takes its settings for keys, role, login and region out; \
+             the rest stays.",
+        ),
+        (Method::CredentialProcess, false) => (
+            "Tools read this profile in ",
+            path,
+            " first. Starting this session takes it out.",
+        ),
     };
     [what, ("A copy is kept in ", short(&file.copy, home), ".")]
 }
@@ -354,13 +367,13 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
-    fn said(config: bool, path: &str, copy: &str) -> [String; 2] {
+    fn said(method: Method, config: bool, path: &str, copy: &str) -> [String; 2] {
         let file = ForeignFile {
             path: path.into(),
             copy: copy.into(),
             config,
         };
-        let said = texts(&file, Some(Path::new("/home/me")));
+        let said = texts(&file, method, Some(Path::new("/home/me")));
         said.map(|(before, path, after)| {
             format!("{before}{path}{after}").replace(MAIN_SEPARATOR, "/")
         })
@@ -369,6 +382,20 @@ mod tests {
     #[test]
     fn says_what_happens_to_each_file() {
         let path = "/home/me/.aws/credentials";
+        let config = "/home/me/.aws/config";
+        let tools_ask =
+            |config, path| said(Method::CredentialProcess, config, path, "/x")[0].clone();
+        assert_eq!(
+            tools_ask(false, path),
+            "Tools read this profile in ~/.aws/credentials first. Starting this session takes it \
+             out."
+        );
+        assert_eq!(
+            tools_ask(true, config),
+            "You already have this profile in ~/.aws/config. Starting this session takes its \
+             settings for keys, role, login and region out; the rest stays."
+        );
+        let said = |config, path, copy: &str| said(Method::CredentialFile, config, path, copy);
         assert_eq!(
             said(false, path, &format!("{path}.before-paguri")),
             [
