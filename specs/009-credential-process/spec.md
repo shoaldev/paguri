@@ -10,6 +10,13 @@
 
 **Design reference**: `../shoal-design` at `d9727a1`. `paguri/screens/Options.html` cards 1 and 2, `paguri/screens/Profiles.html` card 5
 
+## Clarifications
+
+### Session 2026-12-24
+
+- Q: Story 3 and card 2 of `Options.html` offer to install the command in `PATH`, but FR-005 names its full path, which AWS tools run without `PATH`. Install it? → A: no. The entry names the program of the app itself, and nothing has to be installed. The app says so when that path cannot be used. Card 2 of the design has to change.
+- Q: The profile has a region of the person’s own in the config file, another one than the session. → A: ask, as 002 does for a foreign entry, then take that line out. With the same region nothing is asked and the line stays.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - No keys on disk (Priority: P1)
@@ -45,15 +52,16 @@ A person whose tool gets no keys reads why.
 
 ### User Story 3 - The command is there (Priority: P2)
 
-The app makes sure that the `paguri` command can be found.
+The app makes sure that tools can run the command that the entry names, with nothing to install.
 
 **Why this priority**: without it the method does not work.
 
-**Independent Test**: choose the method on a clean computer.
+**Independent Test**: choose the method on a clean computer, with `paguri` not in `PATH`; then move the app and start a session.
 
 **Acceptance Scenarios**:
 
-1. **Given** the command cannot be found, **When** the method is chosen, **Then** the app offers to install it
+1. **Given** `paguri` is not in `PATH`, **When** the method is chosen and a session starts, **Then** tools get keys
+2. **Given** the app was moved, or its path has a character that AWS tools cannot read, **When** a session starts, **Then** the app says so and what to do, and writes nothing
 
 ### Edge Cases
 
@@ -69,8 +77,8 @@ The app makes sure that the `paguri` command can be found.
 - **FR-001**: `paguri session generate <id>` MUST print the keys of an active session in the form that AWS tools expect, and nothing else.
 - **FR-002**: It MUST answer only the user who runs the app, and only for active sessions.
 - **FR-003**: It MUST NOT start the app, open the browser or ask anything. On failure it writes one sentence to the error output and ends with an error code.
-- **FR-004**: The rules of 002 for the AWS files MUST hold for the config file too.
-- **FR-005**: The entry MUST name the full path of the command.
+- **FR-004**: The rules of 002 for the AWS files MUST hold for the config file too. Settings that would keep tools from asking Paguri, and a region other than that of the session, count as foreign.
+- **FR-005**: The entry MUST name the full path of the command, which is the program of the app. It MUST work with spaces in it.
 - **FR-006**: Asking MUST not cause a call to AWS while the keys are valid for more than 10 minutes.
 
 ## Success Criteria *(mandatory)*

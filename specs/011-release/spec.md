@@ -61,12 +61,15 @@ A person sees that there is a new version.
 
 - A download that was changed on the way.
 - An update while sessions are active.
+- With `credential-process-method` the AWS config file names the program itself (009, research R3 and R5):
+  - Windows: `cmd` cannot run a path with spaces and brackets, so the app must not be installed in `C:\Program Files (x86)`.
+  - Linux: an AppImage runs from a folder that changes; the entry has to name the AppImage.
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **FR-001**: Someone outside the project MUST review: where secrets are kept, the local socket, the rights of the files, the dependencies. Every serious finding is fixed before the release.
+- **FR-001**: Someone outside the project MUST review: where secrets are kept, the local socket (on Windows a pipe: who may ask it for keys, and whether another program can pose as Paguri with a faked process number), the rights of the files, the dependencies. Every serious finding is fixed before the release.
 - **FR-002**: Packages MUST be signed: signed and notarized on macOS, signed on Windows, checksums with a signature on Linux.
 - **FR-003**: Each release MUST be made by CI from a tag, with notes made from the commits.
 - **FR-004**: The check for new versions MUST send nothing but the request, and can be turned off.
