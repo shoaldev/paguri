@@ -44,6 +44,7 @@ icons! {
     WindowMaximize => "chrome-maximize",
     WindowMinimize => "chrome-minimize",
     Close => "close",
+    Copy => "copy",
     Stop => "debug-stop",
     Edit => "edit",
     Error => "error",
@@ -65,6 +66,7 @@ icons! {
     Star => "star-empty",
     Sync => "sync",
     Table => "table",
+    Tag => "tag",
     Trash => "trash",
     Warning => "warning",
 }

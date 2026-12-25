@@ -364,6 +364,8 @@ pub struct StsState {
     pub code: Option<&'static str>,
     /// A call and the name of the error with which AWS refuses it.
     pub refuses: Option<(&'static str, &'static str)>,
+    /// Whether AWS opens the web console.
+    pub console: bool,
     pub asked: Vec<Request>,
 }
 
@@ -372,6 +374,7 @@ impl Sts {
         let state = StsState {
             code: None,
             refuses: None,
+            console: true,
             asked: Vec::new(),
         };
         Self {
@@ -418,6 +421,12 @@ fn sts_answer(state: &mut StsState, request: &Request, now: SystemTime) -> Answe
         Answer::Error(403, code, body)
     };
     let has = |what: &str| request.body.contains(what);
+    if has("Action=getSigninToken&") {
+        return match state.console {
+            true => Answer::Ok(r#"{"SigninToken":"HIDDEN-console"}"#.into()),
+            false => Answer::Error(400, "", "HIDDEN".into()),
+        };
+    }
     if let Some((call, code)) = state.refuses
         && has(&format!("Action={call}&"))
     {

@@ -1,4 +1,4 @@
-//! The user stories of 007, with stand-ins for AWS, the keychain, the browser and the page of a
+//! The user stories of 007, and the web console of 010, with stand-ins for AWS, the keychain, the browser and the page of a
 //! company.
 
 mod common;
@@ -12,7 +12,8 @@ use paguri_core::keys::AccessKeys;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Access, Assumer, Draft, Session, SessionId, State};
 use paguri_service::{
-    About, AwsError, Command, Commands, Config, Error, Event, Kind, Passed, Snapshot, prepare,
+    About, AwsError, Command, Commands, Config, Error, Event, Kind, Passed, Purpose, Snapshot,
+    prepare,
 };
 use tokio::sync::mpsc;
 
@@ -984,4 +985,224 @@ async fn no_secret_comes_out() {
     for secret in ["HIDDEN", "ASIA", "123456", "654321"] {
         assert!(!elsewhere.contains(secret), "{secret}");
     }
+}
+
+// 010: the web console.
+
+impl App {
+    fn console(&self, alias: &str, purpose: Purpose) {
+        self.send(Command::Console {
+            session: self.id(alias),
+            purpose,
+        });
+    }
+
+    /// Which session, and what for. The address is a whole one.
+    async fn address(&mut self) -> (SessionId, Purpose) {
+        match self.other().await {
+            Event::Console {
+                session,
+                purpose,
+                address,
+            } => {
+                assert!(address.expose().ends_with("&SigninToken=HIDDEN-console"));
+                assert!(!self.said.contains("HIDDEN"), "{}", self.said);
+                (session, purpose)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The lengths that were asked for, in hours.
+    fn lengths(&self) -> Vec<Option<u32>> {
+        let state = self.sts.state();
+        let consoles = state
+            .asked
+            .iter()
+            .filter(|r| r.body.contains("getSigninToken"));
+        let length = |body: &str| {
+            let (_, rest) = body.split_once("SessionDuration=")?;
+            let seconds: u32 = rest.split('&').next()?.parse().ok()?;
+            Some(seconds / 3600)
+        };
+        consoles.map(|r| length(&r.body)).collect()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_console_opens_and_the_session_stays_as_it_is() {
+    let mut app = App::new().await;
+    app.sync().await;
+    app.send(Command::SetConsoleHours(12));
+    app.chain("Audit", "Shop Production").await;
+    let (shop, audit) = (app.id("Shop Production"), app.id("Audit"));
+    let keys = |app: &App| app.aws.asked_for("/federation/credentials");
+    assert_eq!(keys(&app), 0);
+
+    app.console("Shop Production", Purpose::Open);
+    app.until(|s| s.opening == [shop]).await;
+    assert_eq!(app.address().await, (shop, Purpose::Open));
+    app.until(|s| s.opening.is_empty()).await;
+    app.console("Audit", Purpose::Copy);
+    assert_eq!(app.address().await, (audit, Purpose::Copy));
+    assert_eq!(
+        app.lengths(),
+        [Some(12), None],
+        "a chained one has no length"
+    );
+    assert_eq!(app.is("Shop Production"), State::Inactive);
+    assert_eq!(app.is("Audit"), State::Inactive);
+    assert_eq!((keys(&app), app.credentials()), (2, String::new()));
+
+    // An active one has keys already; those that end soon are not used.
+    app.start("Shop Production");
+    app.state("Shop Production", State::Active).await;
+    app.console("Shop Production", Purpose::Open);
+    app.address().await;
+    assert_eq!(keys(&app), 3);
+    app.quiet(40 * MINUTE).await;
+    app.console("Shop Production", Purpose::Open);
+    app.address().await;
+    assert_eq!(keys(&app), 4);
+    assert_eq!(app.is("Shop Production"), State::Active);
+    app.quiet(MINUTE).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_wish_changes_what_the_console_is_for() {
+    let mut app = App::new().await;
+    app.sync().await;
+    app.console("Shop Production", Purpose::Open);
+    app.console("Shop Production", Purpose::Copy);
+    assert_eq!(app.address().await.1, Purpose::Copy);
+    app.quiet(MINUTE).await;
+    assert_eq!(app.lengths(), [Some(1)], "asked once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_console_that_is_refused_says_so() {
+    let mut app = App::with_user().await;
+    let user = app.id("CI");
+    app.console("CI", Purpose::Open);
+    let (about, error) = app.failure().await;
+    assert_eq!(
+        (about, error.kind()),
+        (About::Console(user), Kind::WrongInput)
+    );
+
+    app.sync().await;
+    let shop = app.id("Shop Production");
+    app.sts.state().console = false;
+    app.console("Shop Production", Purpose::Open);
+    let refused = Error::Aws(AwsError::ConsoleRefused);
+    assert_eq!(app.failure().await, (About::Console(shop), refused));
+    assert_eq!(app.lengths(), [Some(1), None], "also without a length");
+    app.until(|s| s.opening.is_empty()).await;
+    assert!(!app.said.contains("HIDDEN"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_console_waits_for_the_login_of_aws() {
+    let mut app = App::new().await;
+    app.sync().await;
+    let shop = app.id("Shop Production");
+    // The token does not work any more, and nobody was told.
+    app.aws.change(|aws| {
+        aws.revoked = 1;
+        aws.person = common::Person::Waits;
+    });
+    app.console("Shop Production", Purpose::Open);
+    app.until(|s| s.login.is_some()).await;
+    app.send(Command::CancelLogIn);
+    app.until(|s| s.opening.is_empty() && s.login.is_none())
+        .await;
+    app.quiet(MINUTE).await;
+
+    app.console("Shop Production", Purpose::Open);
+    app.until(|s| s.login.is_some()).await;
+    app.aws.change(|aws| aws.person = common::Person::Allows);
+    assert_eq!(app.address().await, (shop, Purpose::Open));
+    assert_eq!(app.is("Shop Production"), State::Inactive);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_console_waits_for_the_page_of_a_company() {
+    let mut app = App::new().await;
+    let platform = app.create(federated("Platform")).await;
+    app.console("Platform", Purpose::Open);
+    app.until(|s| s.window.is_some()).await;
+    app.company.page().logged_in = true;
+    app.send(Command::ContinueLogIn);
+    assert_eq!(app.address().await, (platform, Purpose::Open));
+    assert_eq!(
+        app.company.page().silent,
+        1,
+        "with the response of the login"
+    );
+
+    // Logged in, without a window.
+    app.console("Platform", Purpose::Open);
+    app.address().await;
+    let counted = {
+        let page = app.company.page();
+        (page.windows, page.silent)
+    };
+    assert_eq!(counted, (1, 2));
+
+    // The company wants the person after all; whoever logs out wants no console.
+    app.company.page().logged_in = false;
+    app.console("Platform", Purpose::Open);
+    app.until(|s| s.window.is_some()).await;
+    let address = app.now.addresses[0].0.id();
+    app.send(Command::LogOutOfAddress(address));
+    app.until(|s| s.window.is_none() && s.opening.is_empty())
+        .await;
+    app.quiet(MINUTE).await;
+
+    // Another role would start the session.
+    app.company.page().roles = Some(vec![role("ReadOnly")]);
+    app.console("Platform", Purpose::Open);
+    app.until(|s| s.window.is_some()).await;
+    app.company.page().logged_in = true;
+    app.send(Command::ContinueLogIn);
+    let (about, error) = app.failure().await;
+    assert_eq!(about, About::Console(platform));
+    assert!(matches!(error, Error::OtherRoles(_)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_console_waits_for_a_code_and_goes_with_its_session() {
+    let mut app = App::with_user().await;
+    let night = app.chain("Night", "CI").await;
+    app.console("Night", Purpose::Open);
+    app.right_code("CI").await;
+    assert_eq!(app.address().await, (night, Purpose::Open));
+
+    app.console("Night", Purpose::Open);
+    app.until(|s| s.opening == [night]).await;
+    app.send(Command::DeleteSession(night));
+    app.until(|s| s.opening.is_empty()).await;
+    app.quiet(MINUTE).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn segments_are_saved_and_deleted() {
+    let mut app = App::new().await;
+    let mut filter = paguri_core::list::Filter::default();
+    filter.regions.insert("eu-west-1".into());
+    let save = |name: &str, filter: &paguri_core::list::Filter| Command::SaveSegment {
+        name: name.into(),
+        filter: filter.clone(),
+    };
+    app.send(save("Ireland", &filter));
+    app.until(|s| s.segments.len() == 1).await;
+    assert_eq!(app.now.segments[0].filter, filter);
+    app.send(save(" ", &filter));
+    assert_eq!(app.failure().await.0, About::Nothing);
+    app.send(Command::SetConsoleHours(13));
+    assert_eq!(app.failure().await.0, About::Nothing);
+    let mut app = app.restart().await;
+    assert_eq!(app.now.segments.len(), 1);
+    app.send(Command::DeleteSegment("Ireland".into()));
+    app.until(|s| s.segments.is_empty()).await;
 }

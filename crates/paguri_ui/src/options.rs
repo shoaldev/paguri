@@ -20,18 +20,20 @@ use paguri_core::address::{Address, AddressId, clean_url};
 use paguri_core::list::full_name;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::State;
-use paguri_core::workspace::Method;
+use paguri_core::workspace::{CONSOLE_HOURS, Method};
 use paguri_service::{Command, Link};
 
 use crate::assets::{Icon, icon};
-use crate::fields::{Regions, below, field, fixed, name_input, region_list, regions};
+use crate::fields::{
+    self, Named, Regions, below, field, fixed, name_input, name_list, region_list, regions,
+};
 use crate::messages::sessions;
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{OnClick, button, on_click, pressable};
 use crate::window::{Agree, MainWindow};
 
-/// Both tabs are as high, so that Done stays where it is.
-const HEIGHT: Pixels = px(340.);
+/// All tabs are as high, so that Done stays where it is.
+const HEIGHT: Pixels = px(420.);
 /// What the dialog has above and below them, and the window around it.
 const AROUND: Pixels = px(200.);
 
@@ -284,9 +286,11 @@ pub struct Options {
     region: Entity<Regions>,
     /// Shows what applies, not what waits for an answer.
     method: Entity<Ways>,
+    /// Of a web console session.
+    hours: Entity<fields::Names<u8>>,
     addresses: Names<AddressId>,
     profiles: Names<ProfileName>,
-    _changes: [Subscription; 5],
+    _changes: [Subscription; 6],
 }
 
 impl Options {
@@ -294,6 +298,7 @@ impl Options {
         view: Entity<MainWindow>,
         region: &str,
         method: Method,
+        hours: u8,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -302,6 +307,11 @@ impl Options {
         let row = row.map(|row| IndexPath::default().row(row));
         let ways = SearchableVec::new(Way::ALL.to_vec());
         let method = cx.new(|cx| SelectState::new(ways, row, window, cx));
+        let all = CONSOLE_HOURS.map(|n| Named {
+            title: format!("{n} hour{}", if n == 1 { "" } else { "s" }).into(),
+            value: n,
+        });
+        let hours = fields::names(all.collect(), Some(&hours), false, window, cx);
         let addresses = Names::new("Add a new identity provider url", window, cx);
         let profiles = Names::new("Add a new named profile", window, cx);
         let on_field = |field, window: &mut Window, cx: &mut Context<Self>| {
@@ -322,6 +332,11 @@ impl Options {
             }),
             cx.subscribe(&region, Self::on_region),
             cx.subscribe_in(&method, window, Self::on_method),
+            cx.subscribe(&hours, |this, _, event, cx| {
+                if let SelectEvent::Confirm(Some(hours)) = event {
+                    this.view.read(cx).send(Command::SetConsoleHours(*hours));
+                }
+            }),
             on_field(&addresses.field, window, cx),
             on_field(&profiles.field, window, cx),
         ];
@@ -330,6 +345,7 @@ impl Options {
             tab: Tab::General,
             region,
             method,
+            hours,
             addresses,
             profiles,
             _changes: changes,
@@ -581,6 +597,16 @@ impl Options {
                 list,
                 None,
                 method.map(|method| Way(method).chosen()),
+            ))
+            .child(heading("Web Console"))
+            .child(field(
+                "Session duration",
+                name_list(&self.hours, "Session duration", "", false),
+                None,
+                Some(
+                    "If the role allows less, the console lasts as long as its keys. A chained \
+                     session has one hour at most.",
+                ),
             ))
             .child(heading("Color Theme"))
             .child(field("Color", fixed("One Dark Pro"), None, None))
@@ -888,9 +914,10 @@ impl MainWindow {
             return;
         }
         let (region, method) = (snapshot.default_region.clone(), snapshot.method);
+        let hours = snapshot.console_hours;
         self.close_menu(window, cx);
         let view = cx.entity();
-        let options = cx.new(|cx| Options::new(view, &region, method, window, cx));
+        let options = cx.new(|cx| Options::new(view, &region, method, hours, window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
             let escape = options.clone();
             dialog

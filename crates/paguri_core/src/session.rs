@@ -167,6 +167,28 @@ impl Session {
         }
     }
 
+    /// Of its role. None for an IAM User.
+    pub fn account_id(&self) -> Option<&str> {
+        match &self.kind {
+            SessionKind::SingleSignOn { account_id, .. } => Some(account_id),
+            _ => account_of(self.role_arn()?),
+        }
+    }
+
+    /// Not for a role of an integration: only AWS knows the end of its name (010, research R6).
+    pub fn role_arn(&self) -> Option<&str> {
+        match &self.kind {
+            SessionKind::Federated { role_arn, .. }
+            | SessionKind::IamRoleChained { role_arn, .. } => Some(role_arn),
+            SessionKind::SingleSignOn { .. } | SessionKind::IamUser { .. } => None,
+        }
+    }
+
+    /// AWS opens its web console only for a role.
+    pub fn has_console(&self) -> bool {
+        !matches!(self.kind, SessionKind::IamUser { .. })
+    }
+
     /// Whether a role of the integration is its assumer.
     pub fn starts_from(&self, id: IntegrationId) -> bool {
         matches!(self.assumer(), Some(Assumer::Role { integration, .. }) if *integration == id)
@@ -365,6 +387,51 @@ mod tests {
         assert!(!with("11112222333x", "ReadOnlyAccess"));
         assert!(!with("111122223333", " "));
         assert!(!with("111122223333", "a\nb"));
+    }
+
+    #[test]
+    fn says_what_there_is_to_copy() {
+        let role = "arn:aws:iam::111122223333:role/team/Developer";
+        let account = "111122223333";
+        for (kind, account_id, role_arn, has_console) in [
+            (
+                SessionKind::SingleSignOn {
+                    integration: IntegrationId(1),
+                    account_id: account.into(),
+                    role: "Developer".into(),
+                },
+                Some(account),
+                None,
+                true,
+            ),
+            (
+                SessionKind::Federated {
+                    address: AddressId(1),
+                    role_arn: role.into(),
+                    provider_arn: "arn:aws:iam::111122223333:saml-provider/Example".into(),
+                },
+                Some(account),
+                Some(role),
+                true,
+            ),
+            (
+                SessionKind::IamRoleChained {
+                    assumer: Assumer::Session(SessionId(2)),
+                    role_arn: role.into(),
+                    role_session_name: None,
+                },
+                Some(account),
+                Some(role),
+                true,
+            ),
+            (SessionKind::IamUser { mfa_device: None }, None, None, false),
+        ] {
+            let mut session = session("Example Corp", "eu-west-1");
+            session.kind = kind;
+            assert_eq!(session.account_id(), account_id);
+            assert_eq!(session.role_arn(), role_arn);
+            assert_eq!(session.has_console(), has_console);
+        }
     }
 
     #[test]

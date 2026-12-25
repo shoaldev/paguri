@@ -136,6 +136,17 @@ impl Iam {
         Ok(client.keys_of_role(&keys, role_arn, name).await?)
     }
 
+    /// The address of the web console, for the role that has the keys.
+    pub(crate) async fn console(
+        &self,
+        keys: &Keys,
+        region: &str,
+        hours: Option<u8>,
+    ) -> Result<SecretString, Error> {
+        let client = (self.connect)(region);
+        Ok(client.console_address(keys, region, hours).await?)
+    }
+
     async fn keys_of_user(&self, session: &Session) -> Result<Keys, Error> {
         let turn = self.vault.turn().await;
         let kept = self.read(session.id(), &turn).await?;

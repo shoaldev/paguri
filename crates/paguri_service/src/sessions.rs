@@ -17,6 +17,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::addresses::Addresses;
 use crate::codes::Codes;
+use crate::console::Console;
 use crate::integrations::{self, Integrations, Task};
 use crate::outage::Outage;
 use crate::{About, Command, Config, Error, Event, HandedOut, KeysFuture, Kind, Snapshot};
@@ -59,6 +60,8 @@ pub struct Runner {
     left: Vec<paguri_core::Error>,
     /// Every session that is not here is inactive.
     pub(crate) runs: HashMap<SessionId, Run>,
+    /// The web consoles that are on their way.
+    pub(crate) consoles: HashMap<SessionId, Console>,
     pub(crate) integrations: Integrations,
     pub(crate) addresses: Addresses,
     pub(crate) codes: Codes,
@@ -164,6 +167,10 @@ struct Renewal {
 }
 
 impl Active {
+    pub(crate) fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
     fn new(profile: ProfileName, now: SystemTime, keys: Keys) -> Self {
         Self {
             profile,
@@ -207,6 +214,7 @@ impl Runner {
             listeners: Vec::new(),
             left,
             runs: HashMap::new(),
+            consoles: HashMap::new(),
             integrations: Integrations::default(),
             addresses: Addresses::default(),
             codes: Codes::default(),
@@ -326,6 +334,19 @@ impl Runner {
                 self.change(|w| w.set_default_region(region));
             }
             Command::SetMethod(method) => self.set_method(method),
+            Command::Console { session, purpose } => self.open_console(session, purpose),
+            Command::SetConsoleHours(hours) => {
+                self.change(|w| w.set_console_hours(hours));
+            }
+            Command::SaveSegment { name, filter } => {
+                self.change(|w| w.save_segment(&name, filter));
+            }
+            Command::DeleteSegment(name) => {
+                self.change(|w| {
+                    w.delete_segment(&name);
+                    Ok(())
+                });
+            }
             Command::HandOut { session, answer } => self.hand_out(session, answer),
             Command::Start { session, agreement } => self.start(session, agreement),
             Command::Stop(session) => self.stop(session),
@@ -388,12 +409,7 @@ impl Runner {
             return self.fail(About::Session(id), error);
         };
         let place = self.place(&session);
-        let leaves = match place {
-            Some(Place::Integration(id)) => self.logs_out(id),
-            Some(Place::Address(id)) => self.addresses.leaves(id),
-            Some(Place::User(_)) | None => false,
-        };
-        if leaves {
+        if self.leaves(place.as_ref()) {
             return;
         }
         // Before a login or a question that would be for nothing.
@@ -443,6 +459,15 @@ impl Runner {
         self.runs.insert(id, run);
         if let Some(address) = window {
             self.log_in_to(address);
+        }
+    }
+
+    /// Whether the person logs out there.
+    pub(crate) fn leaves(&self, place: Option<&Place>) -> bool {
+        match place {
+            Some(Place::Integration(id)) => self.logs_out(*id),
+            Some(Place::Address(id)) => self.addresses.leaves(*id),
+            Some(Place::User(_)) | None => false,
         }
     }
 
@@ -509,7 +534,7 @@ impl Runner {
         self.last_request
     }
 
-    fn ask_for_keys(&mut self, session: Session) -> Asked {
+    pub(crate) fn ask_for_keys(&mut self, session: Session) -> Asked {
         let keys = (self.config.source)(self.store.workspace(), session.clone());
         self.wait_for_keys(&session, keys)
     }
@@ -549,6 +574,9 @@ impl Runner {
                 keys,
             } => (session, request, login, keys),
         };
+        if self.is_for_console(id, asked) {
+            return self.console_keys(id, login, keys);
+        }
         match self.runs.get_mut(&id) {
             Some(Run::Pending {
                 request: Some(request),
@@ -587,6 +615,11 @@ impl Runner {
             *request = None;
             *logged_in = true;
         }
+        self.log_in_for(place, login);
+    }
+
+    /// `login`: the last one when the keys were asked for that nobody may have.
+    pub(crate) fn log_in_for(&mut self, place: Place, login: u64) {
         match place {
             Place::Integration(integration) => {
                 if self.integrations.is_login(integration, login) {
@@ -614,6 +647,12 @@ impl Runner {
                         *logged_in = true;
                     }
                 }
+                let workspace = self.store.workspace();
+                for console in self.consoles.values_mut() {
+                    if Place::of(workspace, console.session()) == Some(place) {
+                        console.wait_for_login();
+                    }
+                }
                 self.log_in_to(address);
             }
             Place::User(user) if self.codes.number(user) == login => self.codes.ask(user),
@@ -621,7 +660,7 @@ impl Runner {
         }
     }
 
-    /// Asks for the keys of the sessions that waited for the login.
+    /// Asks for the keys of the sessions and consoles that waited for the login.
     pub(crate) fn ask_after_login(&mut self, place: &Place) {
         for id in self.waiting_for(place) {
             let Some(Run::Pending { session, .. }) = self.runs.get(&id) else {
@@ -632,6 +671,9 @@ impl Runner {
             if let Some(Run::Pending { request, .. }) = self.runs.get_mut(&id) {
                 *request = Some(asked);
             }
+        }
+        for id in self.consoles_waiting_for(place) {
+            self.go_on_with_console(id, None);
         }
     }
 
@@ -957,6 +999,7 @@ impl Runner {
     }
 
     pub(crate) fn stop_all_of(&mut self, place: &Place) {
+        self.drop_consoles_of(place);
         let sessions = self.store.workspace().sessions().iter();
         let of_place = sessions.filter(|s| self.place(s).as_ref() == Some(place));
         for session in of_place.map(Session::id).collect::<Vec<_>>() {
@@ -1021,10 +1064,18 @@ impl Runner {
             profiles: workspace.profiles().to_vec(),
             default_region: workspace.default_region().into(),
             method: workspace.method(),
+            console_hours: workspace.console_hours(),
+            segments: workspace.segments().to_vec(),
+            opening: {
+                let mut opening: Vec<_> = self.consoles.keys().copied().collect();
+                opening.sort_unstable();
+                opening
+            },
         }
     }
 
     fn publish(&mut self) {
+        self.drop_lost_consoles();
         let now = self.snapshot();
         if self.published.as_ref() != Some(&now) {
             self.send(Event::Changed(now.clone()));

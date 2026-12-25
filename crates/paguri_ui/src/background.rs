@@ -8,12 +8,12 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, SystemNotificationResponse, Task,
-    TaskExt as _, WeakEntity, Window,
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity,
+    SystemNotificationResponse, Task, TaskExt as _, WeakEntity, Window,
 };
 use paguri_core::layout::Layout;
 use paguri_core::session::{Assumer, Session, SessionId, SessionKind, State};
-use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Snapshot};
+use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Purpose, Snapshot};
 
 use crate::messages::{self, Level, Message, NETWORK, NO_TRAY};
 use crate::tray::Click;
@@ -270,6 +270,16 @@ impl Background {
                 self.no_network = None;
                 return self.settled(NETWORK, cx);
             }
+            // The address goes on to the system and is not kept.
+            Event::Console {
+                purpose, address, ..
+            } => match purpose {
+                Purpose::Open => return cx.open_url(address.expose()),
+                Purpose::Copy => {
+                    let item = ClipboardItem::new_string(address.expose().to_owned());
+                    cx.write_to_clipboard(item);
+                }
+            },
             Event::NoNetwork { ends_at } => self.no_network = Some(*ends_at),
             _ => {}
         }
@@ -400,7 +410,7 @@ impl Background {
             return notifications::show(about, &message.title, &message.text, cx);
         };
         let session = match failed {
-            About::Session(id) => Some(*id),
+            About::Session(id) | About::Console(id) => Some(*id),
             _ => None,
         };
         let snapshot = self.snapshot.as_ref();

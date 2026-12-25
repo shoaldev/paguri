@@ -106,7 +106,7 @@ impl MainWindow {
                 add,
             ))
             .child(div().flex_1())
-            .child(icon_button("filter", "Filter", Icon::Filter, 16., None))
+            .child(self.filter_button(cx))
             .child(self.search_field(cx))
             .child(self.sync_button(cx))
             .child(div().flex_1())
@@ -118,6 +118,23 @@ impl MainWindow {
                 options,
             ))
             .when(!BUTTONS_AT_THE_LEFT, |d| d.child(divider()))
+    }
+
+    /// Blue while the filters leave something out, also when their row is hidden.
+    fn filter_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let there = self.snapshot.as_ref();
+        let there = there.is_some_and(|s| !s.sessions.is_empty());
+        let view = cx.entity();
+        let press = on_click(move |window, cx| {
+            view.update(cx, |v, cx| v.toggle_filters(window, cx));
+        });
+        let token = if self.filter.is_empty() {
+            theme::MUTED
+        } else {
+            theme::PRIMARY
+        };
+        let shown = icon(Icon::Filter, 16., token);
+        icon_button_with("filter", "Filter", shown, press.filter(|_| there))
     }
 
     /// For every integration, also those that are logged out.

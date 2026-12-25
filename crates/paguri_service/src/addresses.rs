@@ -161,17 +161,26 @@ impl Runner {
         self.next_login();
     }
 
-    /// The response is for the session that waited first; the others ask for one of their own.
+    /// The response is for the session that waited first, or a console; the others ask for one of their own.
     fn logged_in_with(&mut self, id: AddressId, response: LoginResponse) {
         *self.addresses.numbers.entry(id).or_default() += 1;
         self.addresses.stopped.remove(&id);
         self.login_works(id);
         let mut waiting = self.waiting_for(&Place::Address(id));
         waiting.sort_unstable();
-        if let Some(first) = waiting.first()
-            && let Some(Run::Pending { session, .. }) = self.runs.get(first)
-        {
-            let (session, saml) = (session.clone(), self.config.saml.clone());
+        let mut consoles = self.consoles_waiting_for(&Place::Address(id));
+        consoles.sort_unstable();
+        let start = waiting
+            .first()
+            .and_then(|first| match self.runs.get(first) {
+                Some(Run::Pending { session, .. }) => Some(session.clone()),
+                _ => None,
+            });
+        let console = consoles.first().and_then(|first| self.consoles.get(first));
+        let console = console.map(|c| c.session().clone());
+        let is_start = start.is_some();
+        if let Some(session) = start.or(console) {
+            let saml = self.config.saml.clone();
             let (iam, of_session) = (self.config.iam.clone(), session.clone());
             let assumer = self.store.workspace().assumer_of(&session);
             let keys = Box::pin(async move {
@@ -183,9 +192,13 @@ impl Runner {
                     }
                 }
             });
-            let asked = self.wait_for_keys(&session, keys);
-            if let Some(Run::Pending { request, .. }) = self.runs.get_mut(first) {
-                *request = Some(asked);
+            if is_start {
+                let asked = self.wait_for_keys(&session, keys);
+                if let Some(Run::Pending { request, .. }) = self.runs.get_mut(&session.id()) {
+                    *request = Some(asked);
+                }
+            } else {
+                self.go_on_with_console(session.id(), Some(keys));
             }
         }
         self.ask_after_login(&Place::Address(id));

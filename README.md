@@ -14,7 +14,7 @@ closes by itself. IAM Role Chained assumes a role from another session, and IAM 
 the keychain and asks for an MFA code (007). Closing the window leaves Paguri in the tray, where it keeps the keys fresh, also after a sleep or
 without a network for a while, until you choose Quit (008). By default the keys are in the AWS credentials file;
 with `credential-process-method`, in Options, no key is on disk and your tools ask Paguri for them each
-time (009). To look around without an AWS account, use
+time (009). A session also opens the AWS web console, and filters can be saved as segments (010). To look around without an AWS account, use
 the made-up sessions below. The order of work is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#milestones).
 

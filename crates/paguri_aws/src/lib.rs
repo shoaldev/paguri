@@ -1,5 +1,6 @@
 //! Calls to AWS. Its library stays in here: what goes in and comes out are our own types.
 
+mod console;
 mod iam;
 mod portal;
 mod saml;
@@ -14,6 +15,7 @@ use aws_sdk_sso::config::retry::RetryConfig;
 use aws_sdk_sso::config::timeout::TimeoutConfig;
 use aws_sdk_sso::config::{AppName, BehaviorVersion, Region, SharedHttpClient};
 use aws_sdk_sso::error::{ProvideErrorMetadata, SdkError};
+use aws_smithy_runtime_api::client::http::SharedHttpConnector;
 
 pub use iam::MfaCode;
 pub use saml::LoginResponse;
@@ -60,6 +62,8 @@ pub enum Error {
     KeysRefused,
     #[error("The trust policy of the role must allow it")]
     RoleRefused,
+    #[error("AWS refused to open the web console with the keys of this session")]
+    ConsoleRefused,
     #[error("{0}")]
     WrongInput(&'static str),
     /// Only the name of the error.
@@ -97,14 +101,20 @@ pub struct Client {
     sts: aws_sdk_sts::Client,
     /// None: the one of the SDK, which knows `HTTPS_PROXY`.
     http: Option<SharedHttpClient>,
+    /// The same, for what no SDK asks.
+    plain: Option<SharedHttpConnector>,
 }
 
 impl Client {
     pub fn new(region: &str) -> Self {
-        Self::with(region, None)
+        Self::with(region, None, None)
     }
 
-    fn with(region: &str, http: Option<SharedHttpClient>) -> Self {
+    fn with(
+        region: &str,
+        http: Option<SharedHttpClient>,
+        plain: Option<SharedHttpConnector>,
+    ) -> Self {
         let mut config = aws_sdk_sso::Config::builder()
             .behavior_version(BehaviorVersion::latest())
             .region(Region::new(region.to_owned()))
@@ -118,6 +128,7 @@ impl Client {
             sts: sts(region, http.clone()),
             portal: aws_sdk_sso::Client::from_conf(config.build()),
             http,
+            plain,
         }
     }
 

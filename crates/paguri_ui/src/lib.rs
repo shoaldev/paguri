@@ -6,6 +6,7 @@ mod background;
 mod change;
 mod choose_role;
 mod fields;
+mod filters;
 mod integration_form;
 mod login_window;
 mod messages;

@@ -1,4 +1,4 @@
-//! The user stories of 004 to 007 and 012 in a window without a display, with a real service, an AWS that the
+//! The user stories of 004 to 007, 010 and 012 in a window without a display, with a real service, an AWS that the
 //! test answers for, and everything on disk in a temporary folder.
 
 // The stand-in for AWS is that of the service's own tests.
@@ -13,10 +13,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{ClickOptions, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, MouseButton, SystemNotification,
-    SystemNotificationResponse, Task, TestAppContext, VisualTestContext, Window,
+    AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, Modifiers, MouseButton,
+    SystemNotification, SystemNotificationResponse, Task, TestAppContext, VisualTestContext,
+    Window,
 };
 use paguri_core::aws_files::Paths;
 use paguri_core::integration::IntegrationId;
@@ -445,8 +446,6 @@ fn the_bar_acts_on_the_selected_session(cx: &mut TestAppContext) {
         )
     });
 
-    // What a later spec makes work does nothing.
-    app.act(|w, cx| w.within("action-bar").click("web-console", cx));
     app.act(|w, cx| w.within("action-bar").click("start", cx));
     assert_eq!(app.state("Audit"), State::Inactive);
 }
@@ -546,7 +545,7 @@ fn pins(cx: &mut TestAppContext) {
 
     for _ in 0..2 {
         app.act(|w, cx| w.right_click(("row", 0usize), cx));
-        app.press("down down down down enter");
+        app.press("down down down down down down enter");
     }
     assert!(app.rows().is_empty());
     assert!(app.has("No pinned sessions. Pin one from its menu."));
@@ -601,22 +600,22 @@ fn everything_by_keyboard(cx: &mut TestAppContext) {
     app.press("enter");
     assert_eq!(app.state("Admin"), State::Inactive);
 
-    // Start, Change, Create Chained Session, Pin, Delete.
+    // Start, Change, Open Web Console, Create Chained Session, Copy, Pin, Delete.
     for key in ["shift-f10", "menu"] {
-        app.press(&format!("{key} down down down down enter"));
+        app.press(&format!("{key} down down down down down down enter"));
         assert!(app.table_has_focus());
     }
     let pinned = |app: &mut Harness| app.act(|w, _| w.find_all_by_label("Unpin Session").len());
     assert_eq!(pinned(&mut app), 0, "pinned and unpinned");
 
     // `Enter` on the question is Cancel until Tab went to Delete.
-    app.press("shift-f10 down down down down down enter");
+    app.press("shift-f10 down down down down down down down enter");
     assert!(app.has("Delete Shop?"));
     app.press("enter");
     app.later(Duration::from_secs(1));
     assert_eq!(app.rows().len(), 2);
     assert!(app.table_has_focus());
-    app.press("shift-f10 down down down down down enter tab enter");
+    app.press("shift-f10 down down down down down down down enter tab enter");
     app.later(Duration::from_secs(1));
     assert_eq!(app.rows(), ["Shop ReadOnly"]);
 
@@ -638,9 +637,9 @@ fn tab_goes_through_what_works(cx: &mut TestAppContext) {
         stops.push(now);
         app.press("tab");
     }
-    // Sidebar button, Add Session, search, sync, options, two sections, +, one integration, Add Integration, five
-    // column names, table, start, region, profile, pin, delete.
-    assert_eq!(stops.len(), 21);
+    // Sidebar button, Add Session, filter, search, sync, options, two sections, +, one integration, Add Integration,
+    // the arrow of the segments, five column names, columns, table, start, web console, region, profile, pin, delete.
+    assert_eq!(stops.len(), 25);
 }
 
 #[gpui_kit::test]
@@ -652,8 +651,8 @@ fn a_column_name_and_a_section_by_keyboard(cx: &mut TestAppContext) {
     assert_eq!(app.rows(), ["Billing Audit"], "Pinned");
     app.press("shift-tab space");
     assert_eq!(app.rows().len(), 4);
-    // Over Pinned, +, the integration and Add Integration.
-    app.press("tab tab tab tab tab tab enter");
+    // Over Pinned, +, the integration, Add Integration and the arrow of the segments.
+    app.press("tab tab tab tab tab tab tab enter");
     assert_eq!(app.rows()[0], "Billing Audit", "sorted by the first column");
 }
 
@@ -672,7 +671,7 @@ fn an_error_stays_until_it_is_closed(cx: &mut TestAppContext) {
     app.later(Duration::from_secs(60));
     assert_eq!(app.messages(), 1);
     // The last stop of the window, so the one before its first.
-    app.press("secondary-f shift-tab shift-tab shift-tab enter");
+    app.press("secondary-f shift-tab shift-tab shift-tab shift-tab enter");
     app.later(Duration::from_secs(1));
     assert_eq!(app.messages(), 0);
 }
@@ -1594,7 +1593,7 @@ fn edits_a_federated_session(cx: &mut TestAppContext) {
     assert_eq!(session.region, "eu-west-1");
 
     // Start, Change, Create Chained Session, Pin, Edit.
-    app.press("shift-f10 down down down down down enter");
+    app.press("shift-f10 down down down down down down down enter");
     assert!(app.dialog());
     app.press("tab enter");
     assert!(!app.dialog(), "nothing was changed");
@@ -2672,8 +2671,8 @@ fn says_that_a_new_code_is_needed(cx: &mut TestAppContext) {
 fn creates_a_chained_session_from_the_menu(cx: &mut TestAppContext) {
     let mut app = Harness::new(cx);
     app.select("Billing");
-    // Start, Change, Create Chained Session.
-    app.press("shift-f10 down down down enter");
+    // Start, Change, Open Web Console, Create Chained Session.
+    app.press("shift-f10 down down down down enter");
     assert!(app.dialog() && app.has("Assumer Session"));
     let billing = app.with_role("Audit");
     assert_eq!(app.assumer(), Assumer::of(&billing));
@@ -2892,4 +2891,343 @@ fn deleting_an_assumer_names_what_goes_too(cx: &mut TestAppContext) {
     app.click("Delete");
     app.closed();
     assert_eq!(app.rows(), ["CI User "]);
+}
+
+// 010: the web console, copy, filters, segments and columns.
+
+const CONSOLE: &str = "https://signin.aws.amazon.com/federation?Action=login&Issuer=Paguri&";
+
+impl Harness<'_> {
+    fn copied(&mut self) -> Option<String> {
+        self.cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    /// Forgets the page that was opened last.
+    fn opened(&mut self) -> bool {
+        let opened = self.cx.opened_url().is_some_and(|u| u.starts_with(CONSOLE));
+        self.cx.update(|cx| cx.open_url("https://example.com"));
+        opened
+    }
+
+    /// In the menu that is open: what it says is often also in the table.
+    fn item(&mut self, label: &str) {
+        self.act(|w, cx| {
+            let menu = w.within("popup-menu");
+            let at = menu.find_by_label(label).bounds().center();
+            w.pointer_move(at, None, cx);
+            w.pointer_down(at, MouseButton::Left, cx);
+            w.pointer_up(at, MouseButton::Left, cx);
+        });
+    }
+
+    fn row_menu(&mut self, alias: &str) {
+        self.select(alias);
+        self.press("shift-f10");
+    }
+
+    /// One click in the menu of a filter.
+    fn choose(&mut self, filter: &str, line: &str) {
+        self.click(&format!("Filter by {filter}"));
+        self.item(line);
+    }
+
+    fn save_segment(&mut self, name: &str) {
+        self.click("Segment name");
+        self.type_text(name);
+        self.press("enter");
+    }
+
+    /// The names in the sidebar, and which of them is marked.
+    fn segments(&mut self) -> (Vec<String>, Option<String>) {
+        self.view.read_with(self.cx, |v, _| {
+            let marked = v.segments().iter().find(|s| v.is_shown(s));
+            let marked = marked.map(|s| s.name.clone());
+            let names = v.segments().iter().map(|s| s.name.clone());
+            (names.collect(), marked)
+        })
+    }
+
+    /// Those of the table.
+    fn columns(&mut self) -> Vec<&'static str> {
+        self.view.read_with(self.cx, |v, cx| {
+            let columns = &v.table.read(cx).delegate().columns;
+            columns.iter().map(|c| c.name()).collect()
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn opens_the_web_console(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_user("Plain", "", "eu-west-1");
+    let plain = app.named("Plain").0;
+    app.add_chained("Billed", &plain);
+    // From the menu, from the bar, and with Ctrl or Command and a click.
+    app.row_menu("Billed");
+    app.item("Open Web Console");
+    app.wait(5 * SECOND);
+    assert!(app.opened());
+    app.act(|w, cx| w.within("action-bar").click("web-console", cx));
+    app.wait(5 * SECOND);
+    assert!(app.opened());
+    let row = app.rows().iter().position(|r| r.starts_with("Billed"));
+    let row = row.unwrap();
+    let secondary = app.cx.update(|cx| Modifiers::secondary_key(cx));
+    for id in ["row", "start"] {
+        app.act(|w, cx| w.click_with_modifiers((id, row), secondary, cx));
+        app.wait(5 * SECOND);
+        assert!(app.opened(), "{id}");
+    }
+    let twice = ClickOptions::new().with_count(2).with_modifiers(secondary);
+    app.act(|w, cx| w.click_with_options(("row", row), twice, cx));
+    app.wait(5 * SECOND);
+    assert!(app.opened());
+    assert_eq!(app.named("Billed").1, State::Inactive);
+    assert_eq!(
+        app.sts.asked_for("getSigninToken"),
+        5,
+        "a double-click counts once"
+    );
+    assert_eq!((app.messages(), app.copied()), (0, None));
+
+    app.select("Plain");
+    assert!(!app.has("Open Web Console"), "not in the bar");
+    app.press("shift-f10");
+    assert!(app.has("Pin Session") && !app.has("Open Web Console"));
+    app.press("escape");
+
+    app.sts.state().console = false;
+    app.row_menu("Billed");
+    app.item("Open Web Console");
+    app.wait(5 * SECOND);
+    assert!(!app.opened());
+    assert_eq!(app.messages(), 1);
+}
+
+#[gpui_kit::test]
+fn opens_the_web_console_without_a_window(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_user("Plain", "", "eu-west-1");
+    let plain = app.named("Plain").0;
+    app.add_chained("Billed", &plain);
+    app.row_menu("Billed");
+    app.item("Open Web Console");
+    assert!(!app.close());
+    app.wait(5 * SECOND);
+    assert!(app.opened());
+}
+
+#[gpui_kit::test]
+fn copies_what_a_session_has(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.add_user("Plain", "", "eu-west-1");
+    let plain = app.named("Plain").0;
+    app.add_chained("Billed", &plain);
+    app.add_federated("Platform", "Developer");
+    let all = [
+        "Account Number",
+        "Role Arn",
+        "Profile name",
+        "Web Console Url",
+    ];
+    let billed = [
+        "444455556666",
+        "arn:aws:iam::444455556666:role/BilledRole",
+        "billed",
+    ];
+    let platform = ["111122223333", ROLE, "developer"];
+    for (alias, texts) in [
+        ("Billing", [Some("111122223333"), None, Some("billing")]),
+        ("Billed", billed.map(Some)),
+        ("Platform", platform.map(Some)),
+        ("Plain", [None, None, Some("plain")]),
+    ] {
+        for (name, text) in all.into_iter().zip(texts) {
+            app.row_menu(alias);
+            app.click("Copy");
+            assert_eq!(app.has(name), text.is_some(), "{alias}: {name}");
+            assert_eq!(app.has("Web Console Url"), alias != "Plain", "{alias}");
+            if text.is_some() {
+                app.click(name);
+                assert_eq!(app.copied().as_deref(), text, "{alias}: {name}");
+            } else {
+                app.press("escape escape");
+            }
+        }
+    }
+    assert_eq!(app.messages(), 0);
+
+    // By keyboard, the last of them.
+    app.row_menu("Billed");
+    app.press("down down down down right up enter");
+    app.wait(5 * SECOND);
+    assert!(app.copied().unwrap().starts_with(CONSOLE));
+    assert!(!app.opened());
+    assert_eq!(app.messages(), 1);
+    assert!(app.table_has_focus());
+}
+
+#[gpui_kit::test]
+fn filters_leave_what_fits(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    assert!(!app.has("Filter by Provider"));
+    app.press("secondary-f shift-tab enter");
+    app.choose("Provider", "AWS Single Sign-On");
+    assert_eq!(app.rows(), ["Shop ReadOnly", "Shop Admin", "Billing Audit"]);
+    app.choose("Region", "us-east-1");
+    assert_eq!(app.rows(), ["Billing Audit"]);
+    app.choose("Region · 1", "ap-southeast-1");
+    assert_eq!(app.rows().len(), 3, "one of them is enough");
+    app.choose("Profile", "billing");
+    app.click("Filter by Integration");
+    app.act(|w, cx| w.press("down", cx));
+    app.press("enter");
+    assert_eq!(app.rows(), ["Billing Audit"]);
+    app.press("secondary-f");
+    app.type_text("shop");
+    assert!(app.has("No sessions match “shop” and the filters"));
+    app.click("Clear search");
+    assert_eq!(app.rows(), ["Billing Audit"]);
+    app.choose("Region · 2", "us-east-1");
+    assert!(app.has("No sessions match the filters"));
+    app.click("Reset filters");
+    assert_eq!(app.rows().len(), 4);
+
+    // Hidden, the filters go on.
+    app.choose("Profile", "ci");
+    app.click("Filter");
+    assert!(!app.has("Filter by Provider"));
+    assert_eq!(app.rows(), ["CI User "]);
+    app.click("Filter");
+    app.press("secondary-f");
+    app.type_text("ci");
+    app.click("Reset");
+    assert_eq!(app.rows(), ["CI User "], "the search stays");
+}
+
+#[gpui_kit::test]
+fn a_filter_shows_what_is_gone(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Filter");
+    let integration = app.integration_id();
+    app.choose("Integration", "Example Corp");
+    app.send(Command::DeleteIntegration(integration));
+    assert!(app.rows().is_empty());
+    app.choose("Integration · 1", "Removed integration");
+    assert_eq!(app.rows(), ["CI User "]);
+    app.click("Filter by Integration");
+    assert!(app.has("Nothing to choose from"));
+}
+
+#[gpui_kit::test]
+fn segments_are_kept_and_applied(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Filter");
+    app.save_segment("Nothing");
+    assert!(app.segments().0.is_empty(), "without a filter");
+    app.press("secondary-a backspace");
+    app.choose("Region", "us-west-2");
+    app.click("Save segment");
+    assert!(app.segments().0.is_empty(), "without a name");
+    app.click("Pinned");
+    app.save_segment(" West ");
+    let west = || Some("West".to_owned());
+    assert_eq!(app.segments(), (vec!["West".into()], west()));
+    assert_eq!(
+        app.rows(),
+        ["CI User "],
+        "all sessions, not only pinned ones"
+    );
+
+    app.click("Pinned");
+    assert_eq!(app.rows(), ["Billing Audit"], "its filter does not stay");
+    assert_eq!(app.segments().1, None);
+    app.click("West");
+    assert_eq!(
+        (app.rows(), app.segments().1),
+        (vec!["CI User ".into()], west())
+    );
+    app.act(|w, _| {
+        let marked = |label| w.find_by_label(label).selected();
+        assert_eq!(
+            (marked("West"), marked("All Sessions")),
+            (Some(true), Some(false))
+        );
+    });
+    app.choose("Region · 1", "us-east-1");
+    assert_eq!(app.segments().1, None, "the filters are others");
+    app.click("Segment name");
+    app.type_text("Both");
+    app.click("Save segment");
+    assert_eq!(app.segments().1.as_deref(), Some("Both"));
+
+    app.click("All Sessions");
+    assert_eq!(app.rows().len(), 4);
+    app.click("Hide segments");
+    assert!(!app.has("West"));
+    app.later(Duration::from_millis(600));
+    assert!(!Layout::load(&app.folder.path().join("paguri")).segments);
+    app.click("Show segments");
+
+    // The marked one takes its filter along; another one does not.
+    app.click("West");
+    let both = app.act(|w, _| w.find_by_label("Both").bounds().center());
+    app.act(|w, cx| {
+        w.pointer_move(both, None, cx);
+        w.pointer_down(both, MouseButton::Right, cx);
+        w.pointer_up(both, MouseButton::Right, cx);
+    });
+    app.click("Delete");
+    assert_eq!(app.segments(), (vec!["West".into()], west()));
+    app.click("West");
+    app.press("shift-f10 down enter");
+    assert_eq!(app.segments(), (Vec::new(), None));
+    assert_eq!(app.rows().len(), 4);
+}
+
+#[gpui_kit::test]
+fn columns_can_be_hidden(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    let all = ["Session", "Role", "Provider", "Named Profile", "Region"];
+    assert_eq!(app.columns(), all);
+    app.click("Columns");
+    let session = |w: &mut Window, _: &mut App| {
+        let menu = w.within("popup-menu");
+        menu.try_find_by_label("Session").is_some()
+    };
+    assert!(!app.act(session), "it is always shown");
+    app.item("Role");
+    app.click("Columns");
+    app.item("Provider");
+    assert_eq!(app.columns(), ["Session", "Named Profile", "Region"]);
+    assert!(!app.has("Sort by Role") && app.has("Sort by Region"));
+    // What is not shown does not move the others.
+    app.click("Sort by Region");
+    assert_eq!(app.rows()[3], "CI User ");
+    app.press("secondary-f");
+    app.type_text("audit");
+    assert_eq!(app.rows(), ["Billing Audit"], "still found by its role");
+
+    app.later(Duration::from_millis(600));
+    let layout = Layout::load(&app.folder.path().join("paguri"));
+    assert!(!layout.shows(paguri_core::list::Column::Role));
+    app.click("Columns");
+    app.item("Role");
+    assert_eq!(
+        app.columns(),
+        ["Session", "Role", "Named Profile", "Region"]
+    );
+}
+
+#[gpui_kit::test]
+fn the_length_of_a_console_applies_at_once(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Options");
+    app.click("Session duration");
+    app.press("down down enter");
+    let hours = app
+        .view
+        .read_with(app.cx, |v, _| v.snapshot.as_ref().unwrap().console_hours);
+    assert_eq!(hours, 3);
+    assert!(app.has("Done"), "stays open");
 }

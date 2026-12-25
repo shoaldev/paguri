@@ -9,6 +9,7 @@ use paguri_core::integration::{AccountRole, Integration, IntegrationId};
 use paguri_core::keys::pause_after;
 use paguri_core::session::{Session, SessionId};
 use paguri_core::workspace::Workspace;
+use secrecy::SecretString;
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::browser::Closed;
@@ -112,6 +113,7 @@ pub(crate) enum Answer {
     KeysKept(SessionId, Option<Session>, Result<(), Error>),
     KeysForgotten(SessionId, Result<(), Error>),
     Tested(u64, SessionId, Result<Passed, Error>),
+    Console(SessionId, u64, Result<SecretString, Error>),
 }
 
 impl Integrations {
@@ -380,10 +382,13 @@ impl Runner {
         }
     }
 
-    /// Sessions that waited for a login that did not come.
+    /// Sessions and consoles that waited for a login that did not come.
     pub(crate) fn give_up_starts(&mut self, place: &Place) {
         for session in self.waiting_for(place) {
             self.runs.remove(&session);
+        }
+        for session in self.consoles_waiting_for(place) {
+            self.consoles.remove(&session);
         }
     }
 
@@ -426,6 +431,7 @@ impl Runner {
             Answer::KeysKept(id, old, result) => self.keys_kept(id, old, result),
             Answer::KeysForgotten(id, result) => self.keys_forgotten(id, result),
             Answer::Tested(request, id, result) => self.tested(request, id, result),
+            Answer::Console(id, request, result) => self.console_came(id, request, result),
         }
     }
 

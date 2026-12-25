@@ -1,10 +1,11 @@
-//! `window.json`: size and place of the window (004). Nothing in it is worth an error: whatever
-//! cannot be read means the defaults.
+//! `window.json`: size and place of the window (004), and what it shows of the list. Nothing in it
+//! is worth an error: whatever cannot be read means the defaults.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::list::Column;
 use crate::{Error, Result, file};
 
 const FILE: &str = "window.json";
@@ -18,6 +19,16 @@ pub struct Layout {
     /// The person knows that nothing shows the icon of the tray (008).
     #[serde(default)]
     pub told_no_tray: bool,
+    /// Columns that the person turned off. Session is shown even if it is one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<Column>,
+    /// Whether the saved segments are unfolded.
+    #[serde(default = "yes")]
+    pub segments: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Layout {
@@ -26,6 +37,8 @@ impl Default for Layout {
             place: None,
             sidebar: true,
             told_no_tray: false,
+            hidden: Vec::new(),
+            segments: true,
         }
     }
 }
@@ -65,6 +78,18 @@ impl Place {
 }
 
 impl Layout {
+    pub fn shows(&self, column: Column) -> bool {
+        column == Column::Session || !self.hidden.contains(&column)
+    }
+
+    pub fn toggle(&mut self, column: Column) {
+        if self.shows(column) {
+            self.hidden.push(column);
+        } else {
+            self.hidden.retain(|c| *c != column);
+        }
+    }
+
     pub fn load(folder: &Path) -> Self {
         let content = file::read(&folder.join(FILE)).ok().flatten();
         let layout = content.and_then(|c| serde_json::from_slice(&c).ok());
@@ -111,6 +136,8 @@ mod tests {
                 place: Some(place()),
                 sidebar,
                 told_no_tray: sidebar,
+                hidden: vec![Column::Role, Column::Region],
+                segments: sidebar,
             };
             layout.save(&folder).unwrap();
             assert_eq!(Layout::load(&folder), layout);
@@ -124,6 +151,18 @@ mod tests {
         fs::write(folder.path().join(FILE), old).unwrap();
         let layout = Layout::load(folder.path());
         assert!(!layout.sidebar && !layout.told_no_tray);
+        assert!(layout.hidden.is_empty() && layout.segments);
+    }
+
+    #[test]
+    fn a_column_goes_and_comes_back_but_not_session() {
+        let mut layout = Layout::default();
+        layout.toggle(Column::Role);
+        assert!(!layout.shows(Column::Role) && layout.shows(Column::Region));
+        layout.toggle(Column::Role);
+        assert!(layout.shows(Column::Role));
+        layout.toggle(Column::Session);
+        assert!(layout.shows(Column::Session));
     }
 
     #[test]

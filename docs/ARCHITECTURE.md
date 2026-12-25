@@ -54,15 +54,15 @@ milestone that first uses it.
 | Tray | `tray-icon` 0.29, no default features, `ksni` | The default on Linux needs GTK and libappindicator. It does not tell when nothing shows the icon: on Linux ask D-Bus, with the `zbus` 5 of `ksni`. Both only in `paguri_ui::tray` |
 | Keychain | `keyring` 4.2 | macOS Keychain, Windows Credential Manager, Secret Service. Use `set_secret`: `set_password` takes twice the room on Windows |
 | AWS | `aws-sdk-ssooidc` 1.128, `aws-sdk-sso` 1.126, `aws-sdk-sts` 1.135 | Need Rust 1.94.1. Without `aws-config`: nothing is read from the person's AWS files or variables. `aws-sdk-sts` comes with 012, for the response of a SAML login; 007 also uses it for `GetSessionToken` and `AssumeRole`, with the credentials given to the one request |
-| Tests against AWS | `aws-smithy-runtime-api` 1, `aws-smithy-types` 1 | Only for the stand-in for AWS in `paguri_aws`, behind the Cargo feature `stand-in` |
+| Web console | `aws-smithy-http-client` 1.6, `aws-smithy-runtime-api` 1, `aws-smithy-types` 1 | Parts of the SDK, only in `paguri_aws`, for the one address of AWS that no SDK has ([010, research R4](../specs/010-session-tools/research.md)). The stand-in for AWS in tests, behind the Cargo feature `stand-in`, uses the last two as well |
 | Async | `tokio` 1 | Only in `paguri_aws` and `paguri_service`; `paguri_ui` uses one of its channels. With `signal`: on macOS and Linux `SIGTERM`, `SIGINT` and `SIGHUP` stop every session, as Quit does |
 | Local socket | `interprocess` 2.4 | Only in `paguri_service`. Between two copies of Paguri, and for `paguri session generate`: Unix socket; named pipe on Windows |
 | Files | `tempfile` 3 | Atomic replace, readable only by the user from the start. The lock is the standard library's |
 | Own entries | `sha2` 0.10 | Hashes of the lines written to the AWS files |
 | Secrets in memory | `secrecy` 0.10 | Not printed by `Debug` |
 | SAML login | an installed Chrome, Edge, Brave or Chromium with a profile of its own for each login address | A small client of our own in `paguri_service::browser`. The login is an ordinary window; the response is taken over a pipe from the same profile without a window ([012, research R1](../specs/012-iam-role-federated/research.md)). The window reaches the sign-in of AWS through a port of Paguri that only counts bytes, to notice the login (R13). On Windows `interprocess` makes the pipes |
-| SAML response | `roxmltree` 0.21, `base64` 0.22, `form_urlencoded` 1 | Only in `paguri_aws` (012) |
-| Desktop | none: GPUI | Notifications and opening the browser. The service hands over the address, `Background` opens it. macOS shows notifications only for an app bundle, so the window says the same. `open` 5.4 is only for the example of `paguri_service` |
+| SAML response | `roxmltree` 0.21, `base64` 0.22, `form_urlencoded` 1 | Only in `paguri_aws` (012); `form_urlencoded` also for the web console (010) |
+| Desktop | none: GPUI | Notifications, the clipboard and opening the browser. The service hands over the address, also that of the web console, which is as good as a password for 15 minutes and is not kept; `Background` opens it. macOS shows notifications only for an app bundle, so the window says the same. `open` 5.4 is only for the example of `paguri_service` |
 | Time as text | `jiff` 1.1 | Local time in `paguri_ui`; in `paguri_core` the end of the keys that tools are given, in UTC |
 
 The AWS files are edited by our own line editor in `paguri_core`: an INI library would lose the
@@ -78,7 +78,7 @@ comments, order and line endings of what the user wrote.
 | Keys obtained with an MFA code | Keychain, in the entry of the access keys, so the code is not asked for at each start |
 | Keys of an active session | Memory, and the AWS credentials file with `credential-file-method`. With `credential-process-method` only memory: the AWS config file names the command that asks for them |
 | Sessions, integrations (without whether the person is signed in: the keychain knows; with the profile, region and pin of each session that a logout removed), login addresses and whether a login worked last, profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder; no secrets |
-| Size and place of the window, whether the sidebar is shown, and whether the person knows that there is no tray | `window.json` in the same folder, written by the window |
+| Size and place of the window, whether the sidebar and the segments in it are shown, which columns are hidden, and whether the person knows that there is no tray | `window.json` in the same folder, written by the window |
 
 - `workspace.json` has a version number. A file newer than the app is not opened or overwritten.
 - Windows Credential Manager limits an entry to 2,560 bytes, so the keychain layer splits long values.
@@ -108,7 +108,7 @@ log in that way (decided 2026-12-24), but 003, 005 and 006 were built by then; i
 | [`009-credential-process`](../specs/009-credential-process/spec.md) | The second way to hand out keys | M | 006 |
 | [`011-release`](../specs/011-release/spec.md) | Security review, installers | L | all |
 
-Built so far: 001 to 009 and 012.
+Built so far: 001 to 010 and 012.
 
 ## Test account
 

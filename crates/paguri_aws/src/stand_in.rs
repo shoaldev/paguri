@@ -45,7 +45,8 @@ impl Client {
         F: Future<Output = Answer> + Send + 'static,
     {
         let stand_in = StandIn(Arc::new(move |request| Box::pin(answer(request))));
-        Self::with(region, Some(stand_in.into_shared()))
+        let plain = stand_in.clone().into_shared();
+        Self::with(region, Some(stand_in.into_shared()), Some(plain))
     }
 }
 

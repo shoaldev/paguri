@@ -22,10 +22,10 @@ use gpui_kit::{
 use paguri_core::address::AddressId;
 use paguri_core::integration::{Integration, IntegrationId};
 use paguri_core::layout::{Layout, Mode, Place};
-use paguri_core::list::{self, Column, Section, Sort};
+use paguri_core::list::{self, Column, Filter, Section, Sort};
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Assumer, Session, SessionId, SessionKind, State};
-use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Snapshot};
+use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Purpose, Snapshot};
 
 use crate::assets::{Icon, mark};
 use crate::change::Change;
@@ -71,6 +71,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("menu", OpenMenu, table),
         KeyBinding::new("shift-f10", OpenMenu, Some("Integration")),
         KeyBinding::new("menu", OpenMenu, Some("Integration")),
+        KeyBinding::new("shift-f10", OpenMenu, Some("Segment")),
+        KeyBinding::new("menu", OpenMenu, Some("Segment")),
         // The dialog would take it from the button that has the focus.
         KeyBinding::new("enter", NoAction, Some("Options")),
         // The table would select a column, and with it no session.
@@ -150,7 +152,14 @@ pub struct MainWindow {
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) section: Section,
     pub(crate) search: Entity<InputState>,
+    pub(crate) filter: Filter,
+    /// Whether the row of filters is shown.
+    pub(crate) filters_shown: bool,
+    /// For the filters, when they are saved.
+    pub(crate) segment_name: Entity<InputState>,
     sort: Option<Sort>,
+    /// Whether the last click on a row was with Ctrl or Command.
+    pub(crate) for_console: bool,
     pub(crate) selected: Option<SessionId>,
     pub(crate) layout: Layout,
     folder: PathBuf,
@@ -169,7 +178,7 @@ pub struct MainWindow {
     pub(crate) login_window: Option<(DialogId, AddressId)>,
     /// Has the focus while no part of the window can have it, so that keys still reach the window.
     pub(crate) focus: FocusHandle,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 impl MainWindow {
@@ -180,10 +189,14 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx));
+        let segment_name = cx.new(|cx| InputState::new(window, cx).placeholder("Segment name"));
+        let layout = Layout::load(&folder);
         let sessions = Sessions {
             rows: Vec::new(),
+            columns: shown_columns(&layout),
             sort: None,
             section: Section::All,
+            filtered: false,
             search: SharedString::default(),
             view: cx.weak_entity(),
         };
@@ -196,6 +209,15 @@ impl MainWindow {
                     this.refresh(cx);
                 }
             }),
+            cx.subscribe_in(
+                &segment_name,
+                window,
+                |this, _, event, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.save_segment(window, cx),
+                    _ => {}
+                },
+            ),
             cx.subscribe_in(&table, window, Self::on_table),
             cx.on_focus_lost(window, |this, window, cx| {
                 let sessions = this.snapshot.as_ref().map(|s| s.sessions.len());
@@ -218,9 +240,13 @@ impl MainWindow {
             snapshot: None,
             section: Section::All,
             search,
+            filter: Filter::default(),
+            filters_shown: false,
+            segment_name,
             sort: None,
+            for_console: false,
             selected: None,
-            layout: Layout::load(&folder),
+            layout,
             folder,
             saving: None,
             table,
@@ -304,12 +330,18 @@ impl MainWindow {
 
     /// Decides the rows again and looks up the selected one. A session that is no longer shown is
     /// not selected: nothing may act on what cannot be seen.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
         let search = self.search.read(cx).value();
-        let rows = list::rows(&snapshot.sessions, self.section, &search, self.sort);
+        let rows = list::rows(
+            &snapshot.sessions,
+            self.section,
+            &self.filter,
+            &search,
+            self.sort,
+        );
         let rows: Vec<_> = rows
             .into_iter()
             .map(|row| snapshot.sessions[row].clone())
@@ -324,6 +356,7 @@ impl MainWindow {
             sessions.sort = self.sort;
             sessions.section = self.section;
             sessions.search = search;
+            sessions.filtered = !self.filter.is_empty();
             match selected {
                 _ if table.selected_row() == selected => {}
                 Some(row) => table.set_selected_row(row, cx),
@@ -349,6 +382,8 @@ impl MainWindow {
                 self.selected = row.map(|(session, _)| session.id());
                 cx.notify();
             }
+            // With Ctrl or Command the first click has opened the web console.
+            TableEvent::DoubleClickedRow(_) if self.for_console => {}
             TableEvent::DoubleClickedRow(_) => self.toggle_selected(),
             TableEvent::RightClickedRow(Some(row)) => {
                 let row = *row;
@@ -422,6 +457,12 @@ impl MainWindow {
     fn toggle_selected(&self) {
         if let Some(id) = self.selected {
             self.toggle(id);
+        }
+    }
+
+    pub(crate) fn console(&self, session: SessionId, purpose: Purpose) {
+        if self.session(session).is_some_and(|(s, _)| s.has_console()) {
+            self.send(Command::Console { session, purpose });
         }
     }
 
@@ -542,6 +583,7 @@ impl MainWindow {
     }
 
     pub(crate) fn show(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.leave_segment();
         self.section = section;
         self.refresh(cx);
     }
@@ -575,6 +617,28 @@ impl MainWindow {
 
     pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.layout.sidebar = !self.layout.sidebar;
+        self.save_soon(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_column(
+        &mut self,
+        column: Column,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout.toggle(column);
+        self.save_soon(window, cx);
+        let columns = shown_columns(&self.layout);
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().columns = columns;
+            table.refresh(cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn fold_segments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout.segments = !self.layout.segments;
         self.save_soon(window, cx);
         cx.notify();
     }
@@ -624,13 +688,20 @@ impl MainWindow {
             let middle = middle("first-run", "No sessions yet", text.into());
             return content.child(middle.child(buttons));
         }
+        let filters = self.filters_shown.then(|| self.filters(cx));
         let bar = self
             .selected_session()
             .map(|(session, state)| self.action_bar(session, state, cx));
         content
+            .children(filters)
             .child(div().flex_1().min_h_0().child(table::table(&self.table)))
             .children(bar)
     }
+}
+
+fn shown_columns(layout: &Layout) -> Vec<Column> {
+    let all = Column::ALL.into_iter();
+    all.filter(|c| layout.shows(*c)).collect()
 }
 
 /// A sentence, and the sessions that it names. The list scrolls.

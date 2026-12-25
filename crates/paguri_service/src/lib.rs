@@ -3,6 +3,7 @@
 mod addresses;
 pub mod browser;
 mod codes;
+mod console;
 mod forms;
 pub mod iam;
 pub mod instance;
@@ -24,12 +25,14 @@ use paguri_core::address::{Address, AddressId};
 use paguri_core::aws_files::{Agreement, Paths, Question};
 use paguri_core::integration::{Integration, IntegrationId};
 use paguri_core::keys::{AccessKeys, Keys};
+use paguri_core::list::{Filter, Segment};
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Draft, LoginRole, Session, SessionId, SessionKind, State};
 use paguri_core::workspace::{Method, Store, Workspace};
 use secrecy::SecretString;
 use tokio::sync::mpsc;
 
+pub use console::{ConsoleAddress, Purpose};
 pub use paguri_aws::{Code, Error as AwsError};
 pub use sessions::Runner;
 
@@ -157,6 +160,19 @@ pub enum Command {
     SetDefaultRegion(String),
     /// Every session that runs or starts stops first.
     SetMethod(Method),
+    /// Gets an address of the web console; the session stays as it is. Answers with
+    /// `Event::Console`.
+    Console {
+        session: SessionId,
+        purpose: Purpose,
+    },
+    SetConsoleHours(u8),
+    /// In place of the one with this name.
+    SaveSegment {
+        name: String,
+        filter: Filter,
+    },
+    DeleteSegment(String),
     /// From `paguri session generate`, with the number of a session. The answer can take as long as a
     /// renewal; none comes when the service ends.
     HandOut {
@@ -234,6 +250,12 @@ pub enum Event {
         session: SessionId,
         result: Result<Passed, Error>,
     },
+    /// Works for 15 minutes for whoever has the address.
+    Console {
+        session: SessionId,
+        purpose: Purpose,
+        address: ConsoleAddress,
+    },
     /// The login does not include the role of the session, but these.
     ChooseRole {
         session: SessionId,
@@ -251,6 +273,8 @@ pub enum Event {
 pub enum About {
     Nothing,
     Session(SessionId),
+    /// It did not open; the session is as it was.
+    Console(SessionId),
     Integration(IntegrationId, Step),
     /// It was not added.
     NewIntegration,
@@ -327,6 +351,10 @@ pub struct Snapshot {
     pub profiles: Vec<ProfileName>,
     pub default_region: String,
     pub method: Method,
+    pub console_hours: u8,
+    pub segments: Vec<Segment>,
+    /// Those whose web console is on its way.
+    pub opening: Vec<SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -392,7 +420,11 @@ impl Error {
             | Self::LoginNotFinished
             | Self::CodeNeeded => Kind::NotSignedIn,
             Self::Aws(
-                Aws::AccessDenied | Aws::LoginRefused | Aws::KeysRefused | Aws::RoleRefused,
+                Aws::AccessDenied
+                | Aws::LoginRefused
+                | Aws::KeysRefused
+                | Aws::RoleRefused
+                | Aws::ConsoleRefused,
             )
             | Self::NoRole
             | Self::AssumerRefused

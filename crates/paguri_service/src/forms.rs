@@ -96,9 +96,7 @@ impl Runner {
         if !matches!(session.kind, SessionKind::IamUser { .. }) {
             return self.remove_session(id);
         }
-        for session in self.waiting_for(&Place::User(id)) {
-            self.runs.remove(&session);
-        }
+        self.give_up_starts(&Place::User(id));
         self.codes.forget(id);
         let iam = self.config.iam.clone();
         self.answer_with(async move { Answer::KeysForgotten(id, iam.forget(id).await) });

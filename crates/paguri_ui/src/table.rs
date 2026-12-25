@@ -8,13 +8,14 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon as MenuIcon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, DismissEvent, Div, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, TextRun, WeakEntity, Window, anchored,
-    deferred, div, font, point, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, DismissEvent, Div, Entity, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
+    Point, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TextRun,
+    WeakEntity, Window, anchored, deferred, div, font, point, px,
 };
-use paguri_core::list::{Column, Section, Sort};
+use paguri_core::list::{Column, Filter, Section, Sort};
 use paguri_core::session::{Assumer, Session, SessionKind, State};
+use paguri_service::Purpose;
 
 use crate::assets::{Icon, aws, icon};
 use crate::theme::{self, TextSize as _, color};
@@ -40,9 +41,13 @@ fn width(column: Column) -> Pixels {
 
 pub struct Sessions {
     pub rows: Vec<(Session, State)>,
+    /// Those that are shown.
+    pub columns: Vec<Column>,
     pub sort: Option<Sort>,
     pub section: Section,
     pub search: SharedString,
+    /// Whether a filter is set.
+    pub filtered: bool,
     pub view: WeakEntity<MainWindow>,
 }
 
@@ -70,7 +75,7 @@ pub fn table(state: &Entity<TableState<Sessions>>) -> impl IntoElement {
 
 impl TableDelegate for Sessions {
     fn columns_count(&self, _: &App) -> usize {
-        Column::ALL.len() + 2
+        self.columns.len() + 2
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -78,7 +83,7 @@ impl TableDelegate for Sessions {
     }
 
     fn column(&self, col: usize, _: &App) -> TableColumn {
-        let column = match named(col) {
+        let column = match self.named(col) {
             Some(column) => {
                 TableColumn::new(column.name(), column.name()).width(width(column) + GAP)
             }
@@ -94,7 +99,7 @@ impl TableDelegate for Sessions {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let Some(column) = named(col) else {
+        let Some(column) = self.named(col) else {
             return match col {
                 0 => div().into_any_element(),
                 // Its icon is 24 px from the edge; the component leaves 8 px free.
@@ -103,7 +108,13 @@ impl TableDelegate for Sessions {
                     .pr(px(2.))
                     .flex()
                     .justify_end()
-                    .child(icon_button("columns", "Columns", Icon::Table, 16., None))
+                    .child(icon_button("columns", "Columns", Icon::Table, 16., {
+                        let view = self.view.clone();
+                        Some(Box::new(move |event: &ClickEvent, window, cx| {
+                            let at = event.position();
+                            let _ = view.update(cx, |v, cx| v.open_columns(at, window, cx));
+                        }))
+                    }))
                     .into_any_element(),
             };
         };
@@ -141,7 +152,21 @@ impl TableDelegate for Sessions {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        div().id(("row", row)).group("row")
+        let id = self.rows[row].0.id();
+        let view = self.view.clone();
+        div()
+            .id(("row", row))
+            .group("row")
+            // The table does not tell of a click with Ctrl or Command.
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                let for_console = event.modifiers.secondary(cx);
+                let _ = view.update(cx, |v, _| {
+                    v.for_console = for_console;
+                    if for_console && event.click_count == 1 {
+                        v.console(id, Purpose::Open);
+                    }
+                });
+            })
     }
 
     fn render_td(
@@ -153,7 +178,7 @@ impl TableDelegate for Sessions {
     ) -> impl IntoElement {
         let (session, state) = &self.rows[row];
         let cell = div().size_full().flex().items_center();
-        let Some(column) = named(col) else {
+        let Some(column) = self.named(col) else {
             if col > 0 {
                 let dot = if *state == State::Active {
                     theme::GREEN
@@ -216,7 +241,7 @@ impl TableDelegate for Sessions {
 
     fn cell_label(&self, row: usize, col: usize, _: &App) -> Option<SharedString> {
         let (session, state) = &self.rows[row];
-        let label = match named(col) {
+        let label = match self.named(col) {
             Some(column) => column.text(session).to_owned(),
             None if col == 0 => return None,
             None => match state {
@@ -236,7 +261,16 @@ impl TableDelegate for Sessions {
     ) -> impl IntoElement {
         let view = self.view.clone();
         let search = self.search.trim();
-        let (text, clear) = if search.is_empty() && self.section == Section::Pinned {
+        let reset = self.filtered.then(|| {
+            let view = view.clone();
+            let press = on_click(move |_, cx| {
+                let _ = view.update(cx, |v, cx| v.set_filter(Filter::default(), cx));
+            });
+            button("reset-all", "Reset filters", None, false, press).test_support()
+        });
+        let (text, clear) = if search.is_empty() && self.filtered {
+            (SharedString::from("No sessions match the filters"), None)
+        } else if search.is_empty() && self.section == Section::Pinned {
             ("No pinned sessions. Pin one from its menu.".into(), None)
         } else {
             let press = on_click(move |window, cx| {
@@ -244,7 +278,11 @@ impl TableDelegate for Sessions {
             });
             let clear = button("clear-search", "Clear search", None, false, press);
             (
-                format!("No sessions match “{search}”"),
+                match self.filtered {
+                    true => format!("No sessions match “{search}” and the filters"),
+                    false => format!("No sessions match “{search}”"),
+                }
+                .into(),
                 Some(clear.test_support()),
             )
         };
@@ -259,7 +297,7 @@ impl TableDelegate for Sessions {
             .gap(px(12.))
             .text_color(color(theme::MUTED))
             .child(div().max_w(px(420.)).truncate().child(text))
-            .children(clear)
+            .child(div().flex().gap(px(8.)).children(clear).children(reset))
             .test_support()
     }
 
@@ -270,11 +308,6 @@ impl TableDelegate for Sessions {
     ) -> impl IntoElement {
         div()
     }
-}
-
-/// None for the icon and the dot.
-fn named(col: usize) -> Option<Column> {
-    Column::ALL.get(col.checked_sub(1)?).copied()
 }
 
 fn chip(text: SharedString) -> Div {
@@ -315,6 +348,11 @@ fn cut_text(
 }
 
 impl Sessions {
+    /// None for the icon and the dot.
+    fn named(&self, col: usize) -> Option<Column> {
+        self.columns.get(col.checked_sub(1)?).copied()
+    }
+
     /// What a click does is drawn under the pointer and on the selected row.
     fn start_icon(&self, row: usize, selected: bool) -> impl IntoElement + use<> {
         let (session, state) = &self.rows[row];
@@ -353,8 +391,9 @@ impl Sessions {
             })
             .on_click(move |event: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                // The second click of a double-click would undo the first.
-                if event.click_count() == 1 {
+                // The second click of a double-click would undo the first. With Ctrl or Command
+                // the row opens the web console.
+                if event.click_count() == 1 && !event.modifiers().secondary(cx) {
                     let _ = view.update(cx, |v, _| v.toggle(id));
                 }
             })
@@ -380,6 +419,13 @@ impl MainWindow {
             Icon::Stop
         };
         let (can_edit, assumer) = (session.integration().is_none(), Assumer::of(session));
+        let has_console = session.has_console();
+        let own = |text: Option<&str>| text.map(|t| SharedString::from(t.to_owned()));
+        let copied = [
+            ("Account Number", own(session.account_id())),
+            ("Role Arn", own(session.role_arn())),
+            ("Profile name", own(Some(session.profile.as_str()))),
+        ];
         let view = cx.entity();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let item =
@@ -393,7 +439,8 @@ impl MainWindow {
                             view.update(cx, |v, cx| f(v, id, window, cx));
                         })
                 };
-            let in_change = item.clone();
+            let (in_change, in_copy) = (item.clone(), item.clone());
+            let copy = Some(MenuIcon::new(Icon::Copy).size(px(16.)));
             let change = Some(MenuIcon::new(Icon::Star).size(px(16.)));
             menu.min_w(px(212.))
                 .item(item(start, start_icon, |v, id, _, _| v.toggle(id)))
@@ -404,12 +451,35 @@ impl MainWindow {
                         .item(item("Named Profile", Icon::Account, Self::change_profile))
                         .item(item("Region", Icon::Globe, Self::change_region))
                 })
+                .when(has_console, |menu| {
+                    menu.item(item("Open Web Console", Icon::WebConsole, |v, id, _, _| {
+                        v.console(id, Purpose::Open);
+                    }))
+                })
                 .when(assumer.is_some(), |menu| {
                     menu.item(item(
                         "Create Chained Session",
                         Icon::Key,
                         Self::create_chained,
                     ))
+                })
+                .separator()
+                .submenu_with_icon(copy, "Copy", window, cx, move |menu, _, _| {
+                    let there = copied
+                        .iter()
+                        .filter_map(|(n, text)| Some((*n, text.clone()?)));
+                    let menu = there.fold(menu.min_w(px(170.)), |menu, (name, text)| {
+                        let item = PopupMenuItem::new(name);
+                        let item = item.icon(MenuIcon::new(Icon::Copy).size(px(16.)));
+                        menu.item(item.on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                        }))
+                    });
+                    menu.when(has_console, |menu| {
+                        menu.item(in_copy("Web Console Url", Icon::Copy, |v, id, _, _| {
+                            v.console(id, Purpose::Copy);
+                        }))
+                    })
                 })
                 .separator()
                 .item(item(pin, Icon::Pin, |v, id, _, _| v.toggle_pin(id)))
@@ -422,6 +492,26 @@ impl MainWindow {
         });
         let back = self.table.focus_handle(cx);
         self.show_menu(menu, at, back, window, cx);
+    }
+
+    /// Every column but Session, which is always shown.
+    fn open_columns(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let columns = Column::ALL.into_iter().filter(|c| *c != Column::Session);
+        let columns: Vec<_> = columns.map(|c| (c, self.layout.shows(c))).collect();
+        let view = cx.entity();
+        let popup = PopupMenu::build(window, cx, |menu, _, _| {
+            columns
+                .into_iter()
+                .fold(menu.min_w(px(170.)), |menu, (column, shown)| {
+                    let view = view.clone();
+                    let item = PopupMenuItem::new(column.name()).checked(shown);
+                    menu.item(item.on_click(move |_, window, cx| {
+                        view.update(cx, |v, cx| v.toggle_column(column, window, cx));
+                    }))
+                })
+        });
+        let back = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.show_menu(popup, at, back, window, cx);
     }
 
     /// `back` gets the focus when it closes.

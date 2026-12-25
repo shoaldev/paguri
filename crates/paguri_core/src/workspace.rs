@@ -10,6 +10,7 @@ use crate::file::{self, Lock};
 use crate::integration::{
     AccountRole, Integration, IntegrationId, Remembered, check_alias, clean_start_url,
 };
+use crate::list::{Filter, Segment};
 use crate::profile::ProfileName;
 use crate::session::{Access, Assumer, Draft, Session, SessionId, SessionKind, check_region};
 use crate::{Error, Result};
@@ -18,6 +19,17 @@ const VERSION: u32 = 1;
 const FILE: &str = "workspace.json";
 const LOCK: &str = "aws-files.lock";
 const DEFAULT_REGION: &str = "us-east-1";
+
+/// Of a web console session; AWS allows no more than the last.
+pub const CONSOLE_HOURS: std::ops::RangeInclusive<u8> = 1..=12;
+
+fn one_hour() -> u8 {
+    *CONSOLE_HOURS.start()
+}
+
+fn is_one_hour(hours: &u8) -> bool {
+    *hours == one_hour()
+}
 
 /// How tools get the keys. The names are those of Leapp (009).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -63,6 +75,10 @@ pub struct Workspace {
     default_region: String,
     #[serde(default, skip_serializing_if = "Method::is_default")]
     method: Method,
+    #[serde(default = "one_hour", skip_serializing_if = "is_one_hour")]
+    console_hours: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    segments: Vec<Segment>,
     profiles: Vec<ProfileName>,
     integrations: Vec<Integration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -78,6 +94,8 @@ impl Default for Workspace {
             next_id: 1,
             default_region: DEFAULT_REGION.into(),
             method: Method::default(),
+            console_hours: one_hour(),
+            segments: Vec::new(),
             profiles: vec![ProfileName::default()],
             integrations: Vec::new(),
             addresses: Vec::new(),
@@ -105,6 +123,42 @@ impl Workspace {
 
     pub fn set_method(&mut self, method: Method) {
         self.method = method;
+    }
+
+    pub fn console_hours(&self) -> u8 {
+        self.console_hours
+    }
+
+    pub fn set_console_hours(&mut self, hours: u8) -> Result<()> {
+        if !CONSOLE_HOURS.contains(&hours) {
+            return Err(Error::WrongInput(
+                "A web console session lasts 1 to 12 hours",
+            ));
+        }
+        self.console_hours = hours;
+        Ok(())
+    }
+
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    /// In place of the one with this name.
+    pub fn save_segment(&mut self, name: &str, filter: Filter) -> Result<()> {
+        let segment = Segment {
+            name: name.trim().into(),
+            filter,
+        };
+        check_segment(&segment)?;
+        match self.segments.iter_mut().find(|s| s.name == segment.name) {
+            Some(old) => *old = segment,
+            None => self.segments.push(segment),
+        }
+        Ok(())
+    }
+
+    pub fn delete_segment(&mut self, name: &str) {
+        self.segments.retain(|s| s.name != name);
     }
 
     pub fn profiles(&self) -> &[ProfileName] {
@@ -448,6 +502,11 @@ impl Workspace {
             return Err(Error::WrongInput("There is a profile with this name"));
         }
         self.move_sessions(from, &to);
+        for segment in &mut self.segments {
+            if segment.filter.profiles.remove(from) {
+                segment.filter.profiles.insert(to.clone());
+            }
+        }
         self.profiles[index] = to;
         Ok(())
     }
@@ -525,8 +584,15 @@ impl Workspace {
                     .iter()
                     .all(|a| a.id != *id && a.url != *url)
         };
+        let segment_once = |i: usize| {
+            let segment = &self.segments[i];
+            check_segment(segment).is_ok()
+                && self.segments[..i].iter().all(|s| s.name != segment.name)
+        };
         let mut remembered = self.integrations.iter().flat_map(|i| &i.remembered);
-        check_region(&self.default_region).is_ok()
+        CONSOLE_HOURS.contains(&self.console_hours)
+            && (0..self.segments.len()).all(segment_once)
+            && check_region(&self.default_region).is_ok()
             && remembered.all(|r| self.profiles.contains(&r.profile))
             && self.integrations.iter().all(|i| i.check().is_ok())
             && (0..self.integrations.len()).all(integration_once)
@@ -535,6 +601,17 @@ impl Workspace {
             && self.sessions.iter().all(|s| self.check_session(s).is_ok())
             && (0..self.sessions.len()).all(once)
     }
+}
+
+fn check_segment(segment: &Segment) -> Result<()> {
+    let name = &segment.name;
+    if name.is_empty() || name.trim() != name || name.contains(char::is_control) {
+        return Err(Error::WrongInput("A segment needs a name"));
+    }
+    if segment.filter.is_empty() {
+        return Err(Error::WrongInput("A segment needs a filter"));
+    }
+    Ok(())
 }
 
 /// Whether the session is the one for the role.
@@ -689,6 +766,77 @@ mod tests {
         }
     }
 
+    fn filter(profiles: &[&str]) -> Filter {
+        Filter {
+            profiles: profiles.iter().map(|p| name(p)).collect(),
+            ..Filter::default()
+        }
+    }
+
+    #[test]
+    fn segments_and_the_console_are_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        let set = |store: &mut Store, hours, segment: bool| {
+            let set = store.change(|w| {
+                w.set_console_hours(hours)?;
+                w.delete_segment("Production");
+                if segment {
+                    w.save_segment(" Production ", filter(&["shop-prod"]))?;
+                }
+                Ok(())
+            });
+            set.unwrap();
+            let again = Store::open(folder.path()).unwrap();
+            assert_eq!(again.workspace(), store.workspace());
+            fs::read_to_string(folder.path().join(FILE)).unwrap()
+        };
+        let content = set(&mut store, 12, true);
+        assert!(content.contains("console_hours") && content.contains("Production"));
+        let content = set(&mut store, 1, false);
+        assert!(!content.contains("console_hours") && !content.contains("segments"));
+        for wrong in [0, 13] {
+            assert!(store.change(|w| w.set_console_hours(wrong)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_segment_is_there_once_and_needs_both() {
+        let mut workspace = Workspace::default();
+        for (name, wrong) in [
+            (" ", filter(&["a"])),
+            ("a\nb", filter(&["a"])),
+            ("a", filter(&[])),
+        ] {
+            assert!(workspace.save_segment(name, wrong).is_err());
+        }
+        workspace.save_segment("First", filter(&["a"])).unwrap();
+        workspace.save_segment("Second", filter(&["b"])).unwrap();
+        workspace.save_segment("First", filter(&["c"])).unwrap();
+        let [first, second] = workspace.segments() else {
+            panic!("two")
+        };
+        assert_eq!((&*first.name, &first.filter), ("First", &filter(&["c"])));
+        assert_eq!(second.name, "Second");
+        assert!(workspace.is_sound());
+        workspace.segments[1].name = "First".into();
+        assert!(!workspace.is_sound());
+    }
+
+    #[test]
+    fn a_segment_follows_a_profile_but_never_gets_wider() {
+        let mut workspace = Workspace::default();
+        workspace.add_profile(name("shop")).unwrap();
+        workspace.save_segment("Shop", filter(&["shop"])).unwrap();
+        workspace
+            .rename_profile(&name("shop"), name("shop-prod"))
+            .unwrap();
+        assert_eq!(workspace.segments()[0].filter, filter(&["shop-prod"]));
+        workspace.delete_profile(&name("shop-prod")).unwrap();
+        assert_eq!(workspace.segments()[0].filter, filter(&["shop-prod"]));
+        assert!(workspace.is_sound());
+    }
+
     #[test]
     fn an_entry_says_when_it_is_in_the_config_file() {
         for config in [false, true] {
@@ -743,6 +891,11 @@ mod tests {
             whole.replace("\"default\"", "\"hidden-value\""),
             whole.replace("\"owned\"", "\"hidden-value\""),
             whole.replace("\"owned\"", "\"method\": \"hidden-value\", \"owned\""),
+            whole.replace("\"owned\"", "\"console_hours\": 13, \"owned\""),
+            whole.replace(
+                "\"owned\"",
+                "\"segments\": [{\"name\": \"hidden\", \"filter\": {}}], \"owned\"",
+            ),
         ] {
             fs::write(&path, &content).unwrap();
             let error = Store::open(folder.path()).err().unwrap();

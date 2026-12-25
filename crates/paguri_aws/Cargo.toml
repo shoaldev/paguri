@@ -8,24 +8,26 @@ publish.workspace = true
 
 [features]
 # Answers instead of AWS, for the tests here and in `paguri_service`.
-stand-in = ["dep:aws-smithy-runtime-api", "dep:aws-smithy-types"]
+stand-in = []
 
 [dependencies]
 aws-sdk-sso.workspace = true
 aws-sdk-ssooidc.workspace = true
 aws-sdk-sts.workspace = true
-aws-smithy-runtime-api = { workspace = true, optional = true }
-aws-smithy-types = { workspace = true, optional = true }
+aws-smithy-http-client.workspace = true
+aws-smithy-runtime-api.workspace = true
+aws-smithy-types.workspace = true
 base64.workspace = true
 form_urlencoded.workspace = true
 paguri_core.workspace = true
 roxmltree.workspace = true
 secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 paguri_aws = { path = ".", features = ["stand-in"] }
 tokio = { workspace = true, features = ["test-util"] }
 

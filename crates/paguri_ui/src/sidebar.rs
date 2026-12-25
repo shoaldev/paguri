@@ -14,7 +14,7 @@ use gpui_kit::{
     Window, div, px,
 };
 use paguri_core::integration::{Integration, IntegrationId};
-use paguri_core::list::Section;
+use paguri_core::list::{Filter, Section, Segment};
 use paguri_service::{Command, Link};
 
 use crate::assets::{Icon, aws, icon};
@@ -30,6 +30,11 @@ impl MainWindow {
             .iter()
             .map(|(i, link)| self.integration(i, *link, cx))
             .collect();
+        let unfolded = self.layout.segments;
+        let segments = self.segments().iter().filter(|_| unfolded).enumerate();
+        let segments: Vec<_> = segments.map(|(n, s)| self.segment(n, s, cx)).collect();
+        let view = cx.entity();
+        let fold = on_click(move |window, cx| view.update(cx, |v, cx| v.fold_segments(window, cx)));
         let view = cx.entity();
         let add = move || {
             let view = view.clone();
@@ -66,11 +71,87 @@ impl MainWindow {
             )
             .child(heading("Saved segments").child(icon_button(
                 "segments",
-                "Saved segments",
-                Icon::ChevronUp,
+                if unfolded {
+                    "Hide segments"
+                } else {
+                    "Show segments"
+                },
+                if unfolded {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                },
                 14.,
-                None,
+                fold,
             )))
+            .children(segments)
+    }
+
+    fn segment(
+        &self,
+        n: usize,
+        segment: &Segment,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let current = self.is_shown(segment);
+        let text = if current {
+            theme::BRIGHT
+        } else {
+            theme::FOREGROUND
+        };
+        let name = SharedString::from(&segment.name);
+        let (view, filter) = (cx.entity(), segment.filter.clone());
+        let press = on_click(move |_, cx| {
+            view.update(cx, |v, cx| v.show_segment(filter.clone(), cx));
+        });
+        let open = || {
+            let (view, segment) = (cx.entity(), segment.clone());
+            move |at, window: &mut Window, cx: &mut App| {
+                view.update(cx, |v, cx| v.open_segment_menu(&segment, at, window, cx));
+            }
+        };
+        let (right, key) = (open(), open());
+        let place = Rc::new(Cell::new(Point::default()));
+        let below = place.clone();
+        line(pressable(("segment", n), name.clone(), press))
+            .key_context("Segment")
+            .aria_selected(current)
+            .text_color(color(text))
+            .hover(|s| s.bg(color(theme::ELEVATED)))
+            .when(current, |d| d.bg(color(theme::CURRENT)))
+            .on_prepaint(move |bounds, _, _| place.set(bounds.bottom_left()))
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                right(event.position, window, cx);
+            })
+            .on_action(move |_: &OpenMenu, window, cx| key(below.get(), window, cx))
+            .child(icon(Icon::Tag, 16., text))
+            .child(div().truncate().child(name))
+            .test_support()
+    }
+
+    fn open_segment_menu(
+        &mut self,
+        segment: &Segment,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (view, segment) = (cx.entity(), segment.clone());
+        let popup = PopupMenu::build(window, cx, |menu, _, _| {
+            let delete = PopupMenuItem::new("Delete")
+                .icon(MenuIcon::new(Icon::Trash).size(px(16.)))
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |v, cx| {
+                        if v.is_shown(&segment) {
+                            v.set_filter(Filter::default(), cx);
+                        }
+                        v.send(Command::DeleteSegment(segment.name.clone()));
+                    });
+                });
+            menu.min_w(px(150.)).item(delete)
+        });
+        // The line may go.
+        self.show_menu(popup, at, self.focus.clone(), window, cx);
     }
 
     fn section(
@@ -81,7 +162,8 @@ impl MainWindow {
         section: Section,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let current = self.section == section;
+        // A segment that is shown is marked instead.
+        let current = self.section == section && !self.segments().iter().any(|s| self.is_shown(s));
         let text = if current {
             theme::BRIGHT
         } else {

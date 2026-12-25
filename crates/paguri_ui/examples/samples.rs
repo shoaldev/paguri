@@ -1,4 +1,4 @@
-//! For developers: the window and the tray with made-up sessions and a made-up AWS (004 to 009 and 012,
+//! For developers: the window and the tray with made-up sessions and a made-up AWS (004 to 010 and 012,
 //! quickstart.md). Everything it writes, also its AWS files, is in `target/paguri-samples`. Cargo never puts an example into the program.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use paguri_aws::stand_in::{Answer, Request};
 use paguri_aws::{Client, LoginResponse};
 use paguri_core::aws_files::Paths;
+use paguri_core::list::{Filter, Provider};
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Access, Assumer, Draft, SessionKind};
 use paguri_core::workspace::{Method, Store, Workspace};
@@ -271,6 +272,16 @@ fn fill(workspace: &mut Workspace, count: usize) -> paguri_core::Result<()> {
         };
         workspace.add_draft(draft(alias, access)?)?;
     }
+    let production = Filter {
+        profiles: [ProfileName::new("shop-prod")?].into(),
+        ..Filter::default()
+    };
+    workspace.save_segment("Production", production)?;
+    let users = Filter {
+        providers: [Provider::IamUser].into(),
+        ..Filter::default()
+    };
+    workspace.save_segment("IAM Users", users)?;
     let logged_in = workspace.addresses()[0].id();
     workspace.note_login(logged_in, true)?;
     Ok(())
@@ -327,6 +338,10 @@ async fn iam_keys(request: Request) -> Answer {
     if has(NOT_TRUSTED) || has("TokenCode=") && !has(&format!("TokenCode={CODE}")) {
         let body = "<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>";
         return Answer::Error(403, "AccessDenied", body.into());
+    }
+    // The real page of AWS then says that the token is not valid.
+    if has("Action=getSigninToken&") {
+        return Answer::Ok(r#"{"SigninToken":"made-up"}"#.into());
     }
     if has("Action=GetSessionToken&") {
         return sts_keys("GetSessionToken", 12 * HOUR);

@@ -15,7 +15,7 @@ use paguri_core::integration::IntegrationId;
 use paguri_core::list::full_name;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Assumer, Session, SessionId, SessionKind, State, role_name};
-use paguri_service::{About, AwsError as Aws, Error, Event, Kind, Passed, Snapshot, Step};
+use paguri_service::{About, AwsError as Aws, Error, Event, Kind, Passed, Purpose, Snapshot, Step};
 
 use crate::assets::{Icon, icon};
 use crate::theme::{self, TextSize as _, color};
@@ -153,6 +153,20 @@ pub fn about(event: &Event, snapshot: &Snapshot) -> Option<(Message, u64)> {
             (message, id.number())
         }
         Event::Failed {
+            about: About::Console(id),
+            error,
+        } => {
+            let assumer = session(*id).and_then(|(s, _)| s.assumer());
+            let assumer = assumer.map(|a| starts_from(&snapshot.sessions, a));
+            let message = console_failed(name(*id), assumer.as_ref(), error);
+            (message, id.number())
+        }
+        Event::Console {
+            purpose: Purpose::Copy,
+            session: id,
+            ..
+        } => (address_copied(&session(*id)?.0), id.number()),
+        Event::Failed {
             about: About::Nothing | About::SessionForm,
             error,
         } => (failed(None, None, false, error), 0),
@@ -193,6 +207,7 @@ pub fn about(event: &Event, snapshot: &Snapshot) -> Option<(Message, u64)> {
             (stopped_by_another(old, new, profile), stopped.number())
         }
         Event::Changed(_)
+        | Event::Console { .. }
         | Event::Show
         | Event::NetworkBack
         | Event::AskToReplace { .. }
@@ -379,6 +394,7 @@ pub fn failed(
             "Check them, and the clock of this computer.".into(),
         ),
         (Error::NoAccessKeys, _) => (true, "no access keys", sentence()),
+        (Error::Aws(Aws::ConsoleRefused), _) => (true, "no web console", sentence()),
         (Error::ProgramGone | Error::Core(paguri_core::Error::PathNotUsable), _) => {
             (true, "did not start", sentence())
         }
@@ -441,6 +457,27 @@ pub fn failed(
         Level::Warning
     };
     Message::new(level, titled(alias, title), text)
+}
+
+/// The session was not to start, so nobody is told to start it again.
+pub fn console_failed(alias: Option<&str>, assumer: Option<&StartsFrom>, error: &Error) -> Message {
+    let mut message = failed(alias, assumer, false, error);
+    for (start, open) in [
+        ("Start the session again", "Open the web console again"),
+        ("start the session again", "open the web console again"),
+        ("then start again", "then open the web console again"),
+    ] {
+        message.text = message.text.replace(start, open);
+    }
+    message
+}
+
+pub fn address_copied(session: &Session) -> Message {
+    let text = format!(
+        "Whoever has it can get into AWS as {}. It works for 15 minutes.",
+        full_name(session)
+    );
+    Message::new(Level::Warning, "Web console address copied".into(), text)
 }
 
 /// Two sessions with one profile: the later one has it.

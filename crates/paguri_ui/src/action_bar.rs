@@ -7,10 +7,11 @@ use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, px,
 };
 use paguri_core::session::{Session, State};
+use paguri_service::Purpose;
 
 use crate::assets::{Icon, icon};
 use crate::theme::{self, color};
-use crate::widgets::{divider, icon_button, on_click, pressable};
+use crate::widgets::{divider, icon_button, icon_button_with, on_click, pressable, turning};
 use crate::window::{MainWindow, pin_name, start_name};
 
 impl MainWindow {
@@ -35,6 +36,13 @@ impl MainWindow {
             Icon::Play
         } else {
             Icon::Stop
+        };
+        let opening = self.snapshot.as_ref();
+        let opening = opening.is_some_and(|s| s.opening.contains(&id));
+        let console = if opening {
+            turning(Icon::Loading, 18., theme::MUTED).into_any_element()
+        } else {
+            icon(Icon::WebConsole, 18., theme::MUTED).into_any_element()
         };
         div()
             .id("action-bar")
@@ -73,13 +81,14 @@ impl MainWindow {
                     .test_support(),
             )
             .child(div().flex_1())
-            .child(icon_button(
-                "web-console",
-                "Open Web Console",
-                Icon::WebConsole,
-                18.,
-                None,
-            ))
+            .when(session.has_console(), |d| {
+                d.child(icon_button_with(
+                    "web-console",
+                    "Open Web Console",
+                    console,
+                    act(|v, id, _, _| v.console(id, Purpose::Open)),
+                ))
+            })
             .child(icon_button(
                 "change-region",
                 "Change Region",
