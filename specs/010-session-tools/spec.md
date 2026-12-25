@@ -20,6 +20,10 @@
 
 - Q: Where is the length of a console session set? → A: in Options, General, added by this spec and not by 006. Decided by the user.
 
+### Session 2026-12-25
+
+- Q: The comparison with a running Leapp was not made. Wait for it? → A: no, the design is followed as it is. Whoever compares later corrects labels and entries. Decided by the user.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Open the web console (Priority: P1)
