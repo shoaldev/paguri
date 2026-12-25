@@ -22,7 +22,7 @@ The name comes from *Pagurus*, the hermit crab, which borrows a shell and moves 
 
 ## Install
 
-No version is out yet. The first ones are alphas; read [their limits](SECURITY.md#known-limits-of-the-alpha) first.
+Paguri is an alpha; read [their limits](SECURITY.md#known-limits-of-the-alpha) first.
 
 - **macOS, Linux** (x86_64, glibc 2.39 or later: Ubuntu 24.04, Fedora 40):
 

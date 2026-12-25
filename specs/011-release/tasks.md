@@ -38,10 +38,10 @@
 ## Phase 5: Finish
 
 - [X] T012 Documents (`docs/ARCHITECTURE.md`, `CONTRIBUTING.md`, `README.md`)
-- [ ] T013 All gates, and CI on the three systems
+- [X] T013 All gates, and CI on the three systems
 - [X] T014 Quickstart 1, by the owner: the keys
-- [ ] T018 Quickstart 2, by the owner: the public repository, Pages, private reports
-- [ ] T015 Quickstart 4: the first alpha
+- [X] T018 Quickstart 2, by the owner: the public repository, Pages, private reports
+- [X] T015 Quickstart 4: the first alpha, `v0.1.0-alpha.1` on 2026-12-25
 - [ ] T016 Quickstart 5: clean computers (SC-001)
 - [ ] T017 Someone who runs the cloud of a company reads `SECURITY.md` (SC-003)
 

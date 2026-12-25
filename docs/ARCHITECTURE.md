@@ -111,7 +111,7 @@ log in that way (decided 2026-12-24), but 003, 005 and 006 were built by then; i
 | [`009-credential-process`](../specs/009-credential-process/spec.md) | The second way to hand out keys | M | 006 |
 | [`011-release`](../specs/011-release/spec.md) | Security review, installers | L | all |
 
-Built so far: 001 to 012. Of 011 the first release itself is still to be made.
+Built so far: 001 to 012. The first alpha, `v0.1.0-alpha.1`, came out on 2026-12-25.
 
 ## Test account
 
