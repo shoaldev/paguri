@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-23
 
-**Status**: Draft
+**Status**: Implemented, but for what `tasks.md` leaves open
 
 **Input**: User description: Review the security of the app, package it for macOS, Windows and Linux, and give companies what they need to approve it.
 
@@ -14,11 +14,17 @@
 
 - Q: Update by itself? → A: no. The first version tells that a new one exists and where to get it.
 
+### Session 2026-12-25
+
+- Q: Which signatures, as an Apple Developer account and a certificate for Windows cost money? → A: as Coris. The alpha is signed on macOS with a certificate of our own, installed by a script, and its checksums are signed. Windows warns with SmartScreen, and the page says so. Developer ID, notarization and a certificate for Windows come with the first stable version.
+- Q: Where do people get it? → A: this repository becomes public, by its owner's hand: GitHub Releases, and the install script on GitHub Pages.
+- Q: Who reviews the security? → A: for the alpha the project itself, and the page says that nobody outside has. The first stable version waits for someone outside.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Install it (Priority: P1)
 
-A person installs Paguri without warnings from the system.
+A person installs Paguri without warnings from the system. The alpha still has one on Windows.
 
 **Why this priority**: nobody trusts a credentials tool that the system warns about.
 
@@ -27,6 +33,7 @@ A person installs Paguri without warnings from the system.
 **Acceptance Scenarios**:
 
 1. **Given** a clean macOS, Windows, Ubuntu and Fedora, **When** the person installs and opens the app, **Then** no warning about an unknown developer, and 005 works
+2. **Given** the alpha on Windows, **When** the person opens the installer, **Then** SmartScreen warns, as the page of the release said it would
 
 ---
 
@@ -63,14 +70,14 @@ A person sees that there is a new version.
 - An update while sessions are active.
 - With `credential-process-method` the AWS config file names the program itself (009, research R3 and R5):
   - Windows: `cmd` cannot run a path with spaces and brackets, so the app must not be installed in `C:\Program Files (x86)`.
-  - Linux: an AppImage runs from a folder that changes; the entry has to name the AppImage.
+  - Linux: an AppImage would run from a folder that changes; there is none (research R4).
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **FR-001**: Someone outside the project MUST review: where secrets are kept, the local socket (on Windows a pipe: who may ask it for keys, and whether another program can pose as Paguri with a faked process number), the rights of the files, the dependencies. Every serious finding is fixed before the release.
-- **FR-002**: Packages MUST be signed: signed and notarized on macOS, signed on Windows, checksums with a signature on Linux.
+- **FR-001**: Before the first stable version someone outside the project MUST review, and before an alpha the project itself: where secrets are kept, the local socket (on Windows a pipe: who may ask it for keys, and whether another program can pose as Paguri with a faked process number), the rights of the files, the dependencies. Every serious finding is fixed before the release.
+- **FR-002**: Each release MUST have checksums with a signature. A stable version MUST also be signed and notarized on macOS and signed on Windows; an alpha has a certificate of our own on macOS and none on Windows, and says so.
 - **FR-003**: Each release MUST be made by CI from a tag, with notes made from the commits.
 - **FR-004**: The check for new versions MUST send nothing but the request, and can be turned off.
 - **FR-005**: Removing the app MUST leave no key or token behind, or say how to remove them.
@@ -80,13 +87,13 @@ A person sees that there is a new version.
 
 ### Measurable Outcomes
 
-- **SC-001**: The app installs and 005 works on a clean computer of each system, on the first try.
+- **SC-001**: The app installs and 005 works on a clean computer of each system, on the first try; an alpha on Windows after the warning.
 - **SC-002**: No open finding of high severity.
 - **SC-003**: One person who runs a company’s cloud can decide from the security page alone.
 
 ## Assumptions
 
-- The owner has an Apple Developer account and a certificate for Windows; both cost money.
+- Before the first stable version the owner gets an Apple Developer account and a certificate for Windows; both cost money.
 - The license is Apache-2.0, as in Coris; confirm before the repository is made public.
 
 ## Out of Scope
