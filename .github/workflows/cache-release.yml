@@ -1,0 +1,70 @@
+name: Cache release
+
+# Warms the release build cache on main. A tag build cannot read caches saved
+# by other tags, only the default branch's, so without this every release
+# compiles from scratch. Runs when Cargo.lock changes, the moment the cache goes
+# stale, except when the push ends in a release's version bump: then it runs once
+# that release is out. Also on demand.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, rust-toolchain.toml]
+  # Runs on main, so the cache it saves is main's.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: cache-release
+  # A release that ends, even a failed one, must not stop a build under way.
+  cancel-in-progress: ${{ github.event_name != 'workflow_run' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    # A version bump changes Cargo.lock too, at the moment the tag build needs
+    # the macOS runners; the tag build still restores the last cache of main.
+    # The same push may bring new dependencies, so a published release runs this.
+    if: >-
+      ${{ github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'success'
+      || github.event_name != 'workflow_run'
+      && !startsWith(github.event.head_commit.message, 'chore(release)') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # One job for both: GitHub is often short of macOS runners.
+          - { os: macos-latest, name: apple-darwin, targets: aarch64-apple-darwin x86_64-apple-darwin }
+          # Pinned: the binary needs the build machine's glibc or newer.
+          - { os: ubuntu-24.04, name: x86_64-unknown-linux-gnu, targets: x86_64-unknown-linux-gnu }
+          # The C runtime is in the program, so nothing else has to be installed.
+          - { os: windows-2025, name: x86_64-pc-windows-msvc, targets: x86_64-pc-windows-msvc, rustflags: -C target-feature=+crt-static }
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libasound2-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libssl-dev cmake clang
+      - run: rustup show && rustup target add ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: release-${{ matrix.name }}
+          cache-on-failure: true
+      - run: |
+          for target in ${{ matrix.targets }}; do
+            cargo build --release --locked --target "$target" -p paguri
+          done

@@ -9,8 +9,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A release commit has its own group: its release waits for this run, so a later
+# push must not cancel it.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ startsWith(github.event.head_commit.message, 'chore(release)') && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -28,6 +30,21 @@ jobs:
         with:
           fetch-depth: 0
       - run: scripts/check-commits.sh "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+
+  # The install script runs on the computers of people under plain sh (011).
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck --shell=sh assets/site/install.sh
+      - run: shellcheck scripts/*.sh
+
+  # Known holes, licenses and origins of the dependencies (deny.toml).
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
 
   check:
     strategy:

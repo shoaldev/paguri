@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Paguri
+GenericName=AWS sessions
+Comment=Temporary credentials for AWS tools
+Exec=paguri
+Icon=dev.shoal.Paguri
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=dev.shoal.Paguri

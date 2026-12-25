@@ -67,4 +67,10 @@ Paguri uses [Semantic Versioning](https://semver.org). Before 1.0, a minor
 bump (`0.x.0`) may break things. Pre-releases carry a suffix:
 `0.2.0-alpha.1`, `0.2.0-beta.1`, `0.2.0-rc.1`.
 
-Packaging and the release steps are added by `specs/011-release`.
+1. On an up-to-date `main` with a passed CI: `scripts/release.sh 0.1.0-alpha.1`. It sets the version, writes
+   `CHANGELOG.md`, commits and tags. This is the one commit made on `main` itself.
+2. `git push origin HEAD v0.1.0-alpha.1`.
+3. `release.yml` builds, signs and checks the packages, waits for CI and publishes them. If it fails, the
+   release stays a draft: fix the cause and run the failed jobs again, or delete the draft and the tag.
+
+The signing keys are secrets of the repository; [011, quickstart 1](specs/011-release/quickstart.md) makes them.

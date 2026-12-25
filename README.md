@@ -20,6 +20,22 @@ the made-up sessions below. The order of work is in
 
 The name comes from *Pagurus*, the hermit crab, which borrows a shell and moves to another.
 
+## Install
+
+No version is out yet. The first ones are alphas; read [their limits](SECURITY.md#known-limits-of-the-alpha) first.
+
+- **macOS, Linux** (x86_64, glibc 2.39 or later: Ubuntu 24.04, Fedora 40):
+
+  ```sh
+  curl -fsSL https://shoaldev.github.io/paguri/install.sh | PAGURI_CHANNEL=preview sh
+  ```
+
+  Linux needs a Secret Service such as GNOME Keyring or KWallet.
+- **Windows** 10 or later: `paguri-<version>-windows-x86_64-setup.exe` from the
+  [releases](https://github.com/shoaldev/paguri/releases). SmartScreen warns; choose More info, then Run anyway.
+
+[SECURITY.md](SECURITY.md) says what Paguri stores, what it sends, how to check a download and how to remove everything.
+
 ## First version
 
 IAM Role Federated (SAML), AWS Single Sign-On, IAM Role Chained and IAM User with MFA; named profiles; the credentials file or
