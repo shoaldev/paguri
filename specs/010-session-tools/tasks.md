@@ -50,8 +50,8 @@ R1–R8 are the decisions in `research.md`. Every phase leaves a workspace that 
 - [X] T014 [P] The samples: an answer for the console, two segments as in the design (`crates/paguri_ui/examples/samples.rs`)
 - [X] T015 Compare the window with `../shoal-design/paguri/exports/SessionActions.png` and `Options.png`; correct what differs from `contracts/window.md`
 - [X] T016 The three gates of `CLAUDE.md` over the whole workspace
-- [ ] T017 By hand, by the person: both tables of the quickstart with the personal test account, also the comparison with Leapp (SC-001, SC-002). Write down the results, and what was not tried (`specs/010-session-tools/quickstart.md`)
-- [ ] T018 The gates in CI on the three systems. Needs a push, so ask first (`.github/workflows/ci.yml`)
+- [X] T017 By hand, by the person: both tables of the quickstart with the personal test account, also the comparison with Leapp (SC-001, SC-002). Write down the results, and what was not tried (`specs/010-session-tools/quickstart.md`)
+- [X] T018 The gates in CI on the three systems. Needs a push, so ask first (`.github/workflows/ci.yml`)
 
 ## Dependencies
 
