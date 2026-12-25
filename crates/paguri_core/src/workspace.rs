@@ -67,6 +67,15 @@ pub struct OwnedEntry {
     pub(crate) config: bool,
 }
 
+fn yes() -> bool {
+    true
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants a reference")]
+fn is_yes(look: &bool) -> bool {
+    *look
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
@@ -79,6 +88,12 @@ pub struct Workspace {
     console_hours: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     segments: Vec<Segment>,
+    /// Whether to ask once a day for a newer Paguri.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    look_for_versions: bool,
+    /// The newest one that the person was told of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    told_version: Option<String>,
     profiles: Vec<ProfileName>,
     integrations: Vec<Integration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -96,6 +111,8 @@ impl Default for Workspace {
             method: Method::default(),
             console_hours: one_hour(),
             segments: Vec::new(),
+            look_for_versions: true,
+            told_version: None,
             profiles: vec![ProfileName::default()],
             integrations: Vec::new(),
             addresses: Vec::new(),
@@ -137,6 +154,22 @@ impl Workspace {
         }
         self.console_hours = hours;
         Ok(())
+    }
+
+    pub fn looks_for_versions(&self) -> bool {
+        self.look_for_versions
+    }
+
+    pub fn set_look_for_versions(&mut self, look: bool) {
+        self.look_for_versions = look;
+    }
+
+    pub fn told_version(&self) -> Option<&str> {
+        self.told_version.as_deref()
+    }
+
+    pub fn set_told_version(&mut self, version: String) {
+        self.told_version = Some(version);
     }
 
     pub fn segments(&self) -> &[Segment] {
@@ -1398,6 +1431,24 @@ mod tests {
             deleted,
             ["Shop Admin default ap-southeast-1 pinned", second]
         );
+    }
+
+    #[test]
+    fn what_a_person_was_told_of_versions_is_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        assert!(store.workspace().looks_for_versions());
+        assert_eq!(store.workspace().told_version(), None);
+        let change = |w: &mut Workspace| {
+            w.set_look_for_versions(false);
+            w.set_told_version("0.2.0".into());
+            Ok(())
+        };
+        store.change(change).unwrap();
+        drop(store);
+        let store = Store::open(folder.path()).unwrap();
+        assert!(!store.workspace().looks_for_versions());
+        assert_eq!(store.workspace().told_version(), Some("0.2.0"));
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
@@ -27,13 +28,13 @@ use crate::assets::{Icon, icon};
 use crate::fields::{
     self, Named, Regions, below, field, fixed, name_input, name_list, region_list, regions,
 };
-use crate::messages::sessions;
+use crate::messages::{VERSION, sessions};
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{OnClick, button, on_click, pressable};
 use crate::window::{Agree, MainWindow};
 
 /// All tabs are as high, so that Done stays where it is.
-const HEIGHT: Pixels = px(420.);
+const HEIGHT: Pixels = px(530.);
 /// What the dialog has above and below them, and the window around it.
 const AROUND: Pixels = px(200.);
 
@@ -608,9 +609,45 @@ impl Options {
                      session has one hour at most.",
                 ),
             ))
+            .child(heading("Updates"))
+            .child(self.updates(cx))
             .child(heading("Color Theme"))
             .child(field("Color", fixed("One Dark Pro"), None, None))
             .into_any_element()
+    }
+
+    fn updates(&self, cx: &App) -> impl IntoElement + use<> {
+        let snapshot = self.view.read(cx).snapshot.as_ref();
+        let looks = snapshot.is_some_and(|s| s.looks_for_versions);
+        let newer = snapshot.and_then(|s| s.newer.as_ref());
+        let view = self.view.clone();
+        let check = Checkbox::new("look-for-versions")
+            .label("Check for a new version once a day")
+            .checked(looks)
+            .on_change(move |look, _, cx| {
+                view.read(cx).send(Command::LookForVersions(*look));
+            });
+        let view = self.view.clone();
+        let open = on_click(move |_, cx| view.update(cx, |v, cx| v.open_release_page(cx)));
+        div()
+            .mb(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(check)
+            .child(
+                div()
+                    .text_px(12.)
+                    .text_color(color(theme::MUTED))
+                    .child(match newer {
+                        Some(newer) => format!("You have {VERSION}. {newer} is out."),
+                        None => format!("You have {VERSION}. The check asks GitHub and tells it nothing about you."),
+                    }),
+            )
+            .when(newer.is_some(), |d| {
+                let get = button("release-page", "What is new", None, false, open);
+                d.child(div().flex().child(get.test_support()))
+            })
     }
 
     fn show_profiles(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

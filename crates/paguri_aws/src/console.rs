@@ -55,26 +55,31 @@ impl Client {
     }
 
     async fn sign_in_token(&self, keys: &Keys, hours: Option<u8>) -> Result<SecretString> {
-        let request = request(keys, hours)?;
-        let connector = self.plain.clone().unwrap_or_else(connector);
-        let answer = async {
-            let answer = connector.call(request).await;
-            let answer = answer.map_err(|_| Error::NoNetwork)?;
-            match answer.status().as_u16() {
-                200..300 => {}
-                429 | 500.. => return Err(Error::SlowedDown),
-                400..500 => return Err(Error::ConsoleRefused),
-                status => return Err(Error::Unexpected(format!("HTTP {status}"))),
-            }
-            let body = ByteStream::new(answer.into_body()).collect().await;
-            Ok(body.map_err(|_| Error::NoNetwork)?.into_bytes())
-        };
-        let body = tokio::time::timeout(LONGEST_TRY, answer).await;
-        let body = body.map_err(|_| Error::NoNetwork)??;
+        let (status, body) = self.call(request(keys, hours)?).await?;
+        match status {
+            200..300 => {}
+            429 | 500.. => return Err(Error::SlowedDown),
+            400..500 => return Err(Error::ConsoleRefused),
+            status => return Err(Error::Unexpected(format!("HTTP {status}"))),
+        }
         // Not the message of `serde_json`: it can show what was sent.
         let answer: Answer = serde_json::from_slice(&body)
             .map_err(|_| Error::Unexpected("no sign-in token in it".into()))?;
         Ok(answer.signin_token)
+    }
+
+    /// For what no SDK asks: the status and the body.
+    pub(crate) async fn call(&self, request: HttpRequest) -> Result<(u16, Vec<u8>)> {
+        let connector = self.plain.clone().unwrap_or_else(connector);
+        let answer = async {
+            let answer = connector.call(request).await;
+            let answer = answer.map_err(|_| Error::NoNetwork)?;
+            let status = answer.status().as_u16();
+            let body = ByteStream::new(answer.into_body()).collect().await;
+            Ok((status, body.map_err(|_| Error::NoNetwork)?.to_vec()))
+        };
+        let answer = tokio::time::timeout(LONGEST_TRY, answer).await;
+        answer.map_err(|_| Error::NoNetwork)?
     }
 }
 

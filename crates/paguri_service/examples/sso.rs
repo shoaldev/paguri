@@ -67,6 +67,7 @@ fn run() -> Result<()> {
         sso: sso.clone(),
         saml: Saml::new(SystemBrowser::default(), Client::new, &folder),
         iam: Iam::new(SystemKeychain::new("dev.coris.paguri.dev"), Client::new, ""),
+        updates: None,
         now: Arc::new(SystemTime::now),
     })?;
     let mut app = App {

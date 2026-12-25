@@ -4,9 +4,12 @@ use std::borrow::Cow;
 
 use gpui_kit::assets::{Assets as KitAssets, IconNamed};
 use gpui_kit::component::IconName;
-use gpui_kit::{AssetSource, Img, Result, SharedString, Styled as _, Svg, img, px, svg};
+use gpui_kit::{
+    AssetSource, Img, IntoElement, ParentElement as _, Result, SharedString, Styled as _, Svg, div,
+    img, px, svg,
+};
 
-use crate::theme::color;
+use crate::theme::{self, color};
 
 macro_rules! icons {
     ($($icon:ident => $name:literal,)*) => {
@@ -83,7 +86,6 @@ const REPLACED: [(IconName, Icon); 8] = [
     (IconName::WindowRestore, Icon::WindowMaximize),
 ];
 
-const AWS: &str = "paguri/logos/aws.svg";
 const MARK: &str = "paguri/logos/mark.svg";
 const MARK_SMALL: &str = "paguri/logos/mark-small.svg";
 
@@ -102,8 +104,17 @@ pub fn icon(icon: Icon, size: f32, token: u32) -> Svg {
         .text_color(color(token))
 }
 
-pub fn aws(size: f32) -> Img {
-    logo(AWS, size)
+/// Its name in plain text: a logo needs the permission of Amazon (011, research R8).
+pub fn aws(size: f32) -> impl IntoElement {
+    div()
+        .w(px(size))
+        .flex_shrink_0()
+        .flex()
+        .justify_center()
+        .text_size(px(10.))
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_color(color(theme::MUTED))
+        .child("AWS")
 }
 
 /// For 24 px and less there is a drawing of its own.
@@ -129,7 +140,6 @@ impl AssetSource for Assets {
             return Ok(Some(Cow::Borrowed(icon.asset().1)));
         }
         let logo: &[u8] = match path {
-            AWS => include_bytes!("../assets/logos/aws-on-dark.svg"),
             MARK => {
                 let mark = include_str!("../assets/logos/paguri-mark.svg");
                 // Its nodes are filled with the color behind it, here not that of a panel.
@@ -160,7 +170,7 @@ mod tests {
         for icon in Icon::ALL {
             assert!(is_svg(&icon.path()), "{icon:?}");
         }
-        for path in [AWS, MARK, MARK_SMALL] {
+        for path in [MARK, MARK_SMALL] {
             assert!(is_svg(path), "{path}");
         }
     }

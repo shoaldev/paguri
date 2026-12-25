@@ -244,6 +244,6 @@ impl Sso {
     }
 }
 
-fn name(integration: &Integration) -> String {
+pub(crate) fn name(integration: &Integration) -> String {
     format!("integration-{}", integration.id().number())
 }

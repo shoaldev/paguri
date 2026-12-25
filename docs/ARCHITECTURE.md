@@ -59,6 +59,8 @@ milestone that first uses it.
 | Local socket | `interprocess` 2.4 | Only in `paguri_service`. Between two copies of Paguri, and for `paguri session generate`: Unix socket; named pipe on Windows |
 | Files | `tempfile` 3 | Atomic replace, readable only by the user from the start. The lock is the standard library's |
 | Own entries | `sha2` 0.10 | Hashes of the lines written to the AWS files |
+| New versions | `semver` 1 | Only in `paguri_service`. The list comes from GitHub with the parts of the SDK below "Web console" ([011, research R6](../specs/011-release/research.md)) |
+| Program for Windows | `winresource` 0.1 | Icon and version, only in the build script of `paguri` |
 | Secrets in memory | `secrecy` 0.10 | Not printed by `Debug` |
 | SAML login | an installed Chrome, Edge, Brave or Chromium with a profile of its own for each login address | A small client of our own in `paguri_service::browser`. The login is an ordinary window; the response is taken over a pipe from the same profile without a window ([012, research R1](../specs/012-iam-role-federated/research.md)). The window reaches the sign-in of AWS through a port of Paguri that only counts bytes, to notice the login (R13). On Windows `interprocess` makes the pipes |
 | SAML response | `roxmltree` 0.21, `base64` 0.22, `form_urlencoded` 1 | Only in `paguri_aws` (012); `form_urlencoded` also for the web console (010) |
@@ -77,7 +79,7 @@ comments, order and line endings of what the user wrote.
 | The login on the page of a company (SAML) | A browser profile for each login address, `saml/<number>` beside `workspace.json`, kept by the browser; never read by Paguri. Logging out deletes it |
 | Keys obtained with an MFA code | Keychain, in the entry of the access keys, so the code is not asked for at each start |
 | Keys of an active session | Memory, and the AWS credentials file with `credential-file-method`. With `credential-process-method` only memory: the AWS config file names the command that asks for them |
-| Sessions, integrations (without whether the person is signed in: the keychain knows; with the profile, region and pin of each session that a logout removed), login addresses and whether a login worked last, profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder; no secrets |
+| Sessions, integrations (without whether the person is signed in: the keychain knows; with the profile, region and pin of each session that a logout removed), login addresses and whether a login worked last, profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder, on Windows the one that stays on the computer (`%LOCALAPPDATA%`); no secrets |
 | Size and place of the window, whether the sidebar and the segments in it are shown, which columns are hidden, and whether the person knows that there is no tray | `window.json` in the same folder, written by the window |
 
 - `workspace.json` has a version number. A file newer than the app is not opened or overwritten.
@@ -85,7 +87,8 @@ comments, order and line endings of what the user wrote.
 - One instance per user. It locks `instance.lock` beside `workspace.json` before it touches the AWS files; the
   system frees the lock however it ends. A second start asks the first over `paguri.sock` in the same folder
   (a named pipe on Windows) to show its window, and ends. `paguri session generate` asks for keys there; only
-  the same user gets them. On Windows it also compares the process behind the pipe with `instance.pid`.
+  the same user gets them. Each answer begins with the random number in `instance.proof`, which another
+  program that took the name of the pipe cannot know.
 
 ## Milestones
 
@@ -108,7 +111,7 @@ log in that way (decided 2026-12-24), but 003, 005 and 006 were built by then; i
 | [`009-credential-process`](../specs/009-credential-process/spec.md) | The second way to hand out keys | M | 006 |
 | [`011-release`](../specs/011-release/spec.md) | Security review, installers | L | all |
 
-Built so far: 001 to 010 and 012.
+Built so far: 001 to 012. Of 011 the first release itself is still to be made.
 
 ## Test account
 

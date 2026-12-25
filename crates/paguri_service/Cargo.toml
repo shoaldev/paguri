@@ -12,6 +12,7 @@ keyring.workspace = true
 paguri_aws.workspace = true
 paguri_core.workspace = true
 secrecy.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

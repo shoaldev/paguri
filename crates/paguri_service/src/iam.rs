@@ -254,6 +254,6 @@ impl Iam {
     }
 }
 
-fn name(session: SessionId) -> String {
+pub(crate) fn name(session: SessionId) -> String {
     format!("session-{}", session.number())
 }

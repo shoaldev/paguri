@@ -24,6 +24,8 @@ serde_json = "1"
 # The local time in `paguri_ui`, and the end of the keys for AWS tools in `paguri_core::keys`.
 jiff = "1.1"
 thiserror = "2"
+# Which of two versions of Paguri is newer, only in `paguri_service`.
+semver = "1"
 # Keys in memory: not printed by `Debug`, wiped when dropped.
 secrecy = { version = "0.10", features = ["serde"] }
 # Hashes of the lines written to the AWS files, only inside `paguri_core::aws_files`.
@@ -55,6 +57,8 @@ tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
 # Asks D-Bus on Linux whether anything shows a tray. The version that `ksni` uses.
 zbus = "5"
 
+# The icon and the version of the program for Windows, only in the build script of `paguri`.
+winresource = "0.1"
 # Development
 # Opens the browser, only in the example of `paguri_service`.
 open = "5.4"
@@ -67,3 +71,6 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
+
+[profile.release]
+strip = "symbols"

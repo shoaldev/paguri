@@ -3,6 +3,7 @@
 mod console;
 mod iam;
 mod portal;
+mod releases;
 mod saml;
 mod sign_in;
 #[cfg(feature = "stand-in")]

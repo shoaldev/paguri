@@ -26,16 +26,19 @@ pub struct Problem {
 }
 
 /// The lines of a credentials or config file. No `Debug`: they hold keys.
+#[derive(Clone)]
 pub struct Document {
     lines: Vec<Line>,
 }
 
+#[derive(Clone)]
 struct Line {
     /// With its ending.
     bytes: Vec<u8>,
     kind: Kind,
 }
 
+#[derive(Clone)]
 enum Kind {
     Blank,
     Comment,

@@ -4,6 +4,7 @@ mod addresses;
 pub mod browser;
 mod codes;
 mod console;
+mod erase;
 mod forms;
 pub mod iam;
 pub mod instance;
@@ -14,6 +15,7 @@ pub mod saml;
 mod sessions;
 pub mod sso;
 mod tunnel;
+mod updates;
 
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -30,11 +32,14 @@ use paguri_core::profile::ProfileName;
 use paguri_core::session::{Draft, LoginRole, Session, SessionId, SessionKind, State};
 use paguri_core::workspace::{Method, Store, Workspace};
 use secrecy::SecretString;
+use semver::Version;
 use tokio::sync::mpsc;
 
 pub use console::{ConsoleAddress, Purpose};
+pub use erase::erase;
 pub use paguri_aws::{Code, Error as AwsError};
 pub use sessions::Runner;
+pub use updates::{Updates, release_page};
 
 use crate::iam::Iam;
 use crate::saml::Saml;
@@ -58,6 +63,8 @@ pub struct Config {
     pub saml: Saml,
     /// Keeps the keys of IAM users.
     pub iam: Iam,
+    /// None: never asks for a newer version.
+    pub updates: Option<Updates>,
     /// The clock of the system; tests pass their own.
     pub now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 }
@@ -158,6 +165,8 @@ pub enum Command {
     DeleteProfile(ProfileName),
     /// For sessions that are added later.
     SetDefaultRegion(String),
+    /// Whether to ask GitHub once a day. Turned on, it asks at once.
+    LookForVersions(bool),
     /// Every session that runs or starts stops first.
     SetMethod(Method),
     /// Gets an address of the web console; the session stays as it is. Answers with
@@ -261,6 +270,8 @@ pub enum Event {
         session: SessionId,
         roles: Vec<LoginRole>,
     },
+    /// Once for each version.
+    NewVersion(Version),
     /// After a sync: AWS has none for this person.
     NoRoles(IntegrationId),
     Failed {
@@ -353,6 +364,9 @@ pub struct Snapshot {
     pub method: Method,
     pub console_hours: u8,
     pub segments: Vec<Segment>,
+    pub looks_for_versions: bool,
+    /// A newer Paguri, once GitHub told.
+    pub newer: Option<Box<Version>>,
     /// Those whose web console is on its way.
     pub opening: Vec<SessionId>,
 }

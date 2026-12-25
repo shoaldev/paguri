@@ -25,7 +25,9 @@ use paguri_core::layout::{Layout, Mode, Place};
 use paguri_core::list::{self, Column, Filter, Section, Sort};
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Assumer, Session, SessionId, SessionKind, State};
-use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Purpose, Snapshot};
+use paguri_service::{
+    About, Code, Command, Commands, Error, Event, Link, Purpose, Snapshot, release_page,
+};
 
 use crate::assets::{Icon, mark};
 use crate::change::Change;
@@ -441,6 +443,13 @@ impl MainWindow {
     pub(crate) fn log_in(&self, number: u64) {
         let command = self.snapshot.as_ref().and_then(|s| log_in(s, number));
         command.into_iter().for_each(|c| self.send(c));
+    }
+
+    pub(crate) fn open_release_page(&self, cx: &mut Context<Self>) {
+        let newer = self.snapshot.as_ref().and_then(|s| s.newer.as_ref());
+        if let Some(version) = newer {
+            cx.open_url(&release_page(version));
+        }
     }
 
     pub(crate) fn send(&self, command: Command) {

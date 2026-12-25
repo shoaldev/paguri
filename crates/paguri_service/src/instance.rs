@@ -3,6 +3,7 @@
 //! asks it for keys the same way (009, contracts/command.md).
 
 use std::fs::{self, File, TryLockError};
+use std::hash::{BuildHasher as _, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -23,9 +24,9 @@ const TRY_AGAIN: Duration = Duration::from_millis(100);
 /// For the few bytes of a question or an answer.
 const TALK: Duration = Duration::from_secs(1);
 const QUESTION: &[u8] = b"show\n";
-const ANSWER: &[u8] = b"ok\n";
+const ANSWER: &str = "ok";
 const LONGEST_QUESTION: u64 = 64;
-/// A session token has some thousand bytes.
+/// A session token of AWS has some thousand bytes.
 const LONGEST_ANSWER: u64 = 64 * 1024;
 /// For a renewal, when the keys have ended.
 const WAIT_FOR_KEYS: Duration = Duration::from_secs(20);
@@ -36,7 +37,6 @@ const TRY_TO_REACH: Duration = Duration::from_secs(2);
 
 const NOT_RUNNING: &str = "Paguri is not running. Open it and start the session, then try again.";
 const NO_ANSWER: &str = "Paguri does not answer. Try again, or quit it and open it again.";
-#[cfg(windows)]
 const ANOTHER: &str =
     "Another program answers in place of Paguri. Restart the computer, then try again.";
 
@@ -105,12 +105,16 @@ impl Instance {
                 let Ok(allowed) = allowed(&folder) else {
                     return;
                 };
+                let proof = proof();
+                if fs::write(proof_file(&folder), &proof).is_err() {
+                    return;
+                }
                 loop {
                     match listener.accept().await {
                         Ok(other) => {
                             let commands = commands.clone();
                             if allowed(&other) {
-                                tokio::spawn(answer(other, commands));
+                                tokio::spawn(answer(other, commands, proof.clone()));
                             }
                         }
                         // Too many open files, perhaps.
@@ -131,9 +135,28 @@ fn runtime() -> io::Result<Runtime> {
 async fn ask(folder: &Path) -> io::Result<bool> {
     let other = Stream::connect(name(folder)?).await?;
     (&other).write_all(QUESTION).await?;
-    let mut answer = [0; ANSWER.len()];
-    (&other).read_exact(&mut answer).await?;
-    Ok(answer == ANSWER)
+    let answer = line(&other, LONGEST_ANSWER).await?.unwrap_or_default();
+    Ok(proven(&answer, folder) == Some(ANSWER))
+}
+
+/// On Windows anyone can make a pipe with our name before Paguri runs. So each answer begins with a
+/// number that only programs of this user can read. It goes only to one that may ask.
+fn proof() -> String {
+    // Made from random numbers of the system, and new for each start.
+    let random = || RandomState::new().hash_one(0);
+    format!("{:016x}{:016x}", random(), random())
+}
+
+fn proof_file(folder: &Path) -> PathBuf {
+    folder.join("instance.proof")
+}
+
+/// What comes after the number, if it is the right one.
+fn proven<'a>(answer: &'a str, folder: &Path) -> Option<&'a str> {
+    // Now: a copy that has just started has a new one.
+    let proof = fs::read_to_string(proof_file(folder)).ok()?;
+    let (first, rest) = answer.split_once(' ')?;
+    (!proof.is_empty() && first == proof).then_some(rest)
 }
 
 /// The keys of a session as AWS tools want them, or one sentence that says why there are none. It
@@ -157,17 +180,13 @@ async fn ask_for_keys(folder: &Path, session: u64) -> HandedOut {
             Err(_) => sleep(Duration::from_millis(20)).await,
         }
     };
-    #[cfg(windows)]
-    if !is_paguri(&app, folder) {
-        return Err(ANOTHER.into());
-    }
     let question = format!("keys {session}\n");
     let answer = async {
         (&app).write_all(question.as_bytes()).await?;
         line(&app, LONGEST_ANSWER).await
     };
     let answer = answer.await.ok().flatten().ok_or(NO_ANSWER)?;
-    match answer.split_once(' ') {
+    match proven(&answer, folder).ok_or(ANOTHER)?.split_once(' ') {
         Some(("ok", keys)) => Ok(keys.into()),
         Some(("no", sentence)) => Err(sentence.into()),
         _ => Err(NO_ANSWER.into()),
@@ -189,7 +208,7 @@ async fn line(from: &Stream, longest: u64) -> io::Result<Option<String>> {
     Ok(line.strip_suffix('\n').map(str::to_owned))
 }
 
-async fn answer(other: Stream, commands: Commands) -> io::Result<()> {
+async fn answer(other: Stream, commands: Commands, proof: String) -> io::Result<()> {
     let question = timeout(TALK, line(&other, LONGEST_QUESTION)).await??;
     let question = question.unwrap_or_default();
     let answer: SecretString = if question.as_bytes() == QUESTION.trim_ascii_end() {
@@ -197,7 +216,7 @@ async fn answer(other: Stream, commands: Commands) -> io::Result<()> {
         if commands.0.send(Command::Show).is_err() {
             return Ok(());
         }
-        "ok".into()
+        ANSWER.into()
     } else if let Some(Ok(session)) = question.strip_prefix("keys ").map(str::parse) {
         match hand_out(&commands, session).await {
             Some(Ok(keys)) => format!("ok {}", keys.expose_secret()).into(),
@@ -208,6 +227,7 @@ async fn answer(other: Stream, commands: Commands) -> io::Result<()> {
         return Ok(());
     };
     let write = async {
+        (&other).write_all(format!("{proof} ").as_bytes()).await?;
         (&other)
             .write_all(answer.expose_secret().as_bytes())
             .await?;
@@ -248,18 +268,6 @@ fn allowed(_: &Path) -> io::Result<impl Fn(&Stream) -> bool + use<>> {
     Ok(|_: &Stream| true)
 }
 
-#[cfg(windows)]
-fn process_file(folder: &Path) -> PathBuf {
-    folder.join("instance.pid")
-}
-
-#[cfg(windows)]
-fn is_paguri(app: &Stream, folder: &Path) -> bool {
-    let process = app.peer_creds().ok().and_then(|c| c.pid());
-    let written = fs::read_to_string(process_file(folder)).ok();
-    process.is_some() && process == written.and_then(|p| p.parse().ok())
-}
-
 #[cfg(unix)]
 fn socket(folder: &Path) -> PathBuf {
     folder.join("paguri.sock")
@@ -289,11 +297,8 @@ fn name(folder: &Path) -> io::Result<Name<'static>> {
     format!("paguri-{folder}").to_ns_name::<GenericNamespaced>()
 }
 
-/// Anyone can make a pipe with this name before Paguri runs, so whoever asks for keys looks for the
-/// number of its process here.
 #[cfg(windows)]
 fn listener(folder: &Path) -> io::Result<Listener> {
-    fs::write(process_file(folder), std::process::id().to_string())?;
     ListenerOptions::new().name(name(folder)?).create_tokio()
 }
 
@@ -342,6 +347,25 @@ mod tests {
             let keys = waiting.join().unwrap().unwrap();
             assert_eq!(keys.expose_secret(), "{}");
         });
+    }
+
+    #[test]
+    fn an_answer_needs_the_number_of_this_start() {
+        let folder = tempfile::tempdir().unwrap();
+        let (one, other) = (proof(), proof());
+        assert_eq!(one.len(), 32);
+        assert_ne!(one, other);
+        assert_eq!(proven(&format!("{one} ok"), folder.path()), None);
+        fs::write(proof_file(folder.path()), "").unwrap();
+        assert_eq!(proven(" ok", folder.path()), None);
+        fs::write(proof_file(folder.path()), &one).unwrap();
+        assert_eq!(
+            proven(&format!("{one} ok {{}}"), folder.path()),
+            Some("ok {}")
+        );
+        for answer in ["ok", " ok", &format!("{other} ok"), &one] {
+            assert_eq!(proven(answer, folder.path()), None, "{answer}");
+        }
     }
 
     #[tokio::test]

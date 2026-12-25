@@ -68,7 +68,7 @@ pub fn run(service: Result<Service, Error>, folder: PathBuf) {
         theme::install(cx);
         window::bind_keys(cx);
         // Windows and Linux show it as the sender of notifications.
-        cx.set_app_identity("dev.coris.paguri", "Paguri");
+        cx.set_app_identity("dev.shoal.Paguri", "Paguri");
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
             Menu::new("Paguri").items([MenuItem::action("Quit Paguri", Quit)]),
@@ -122,7 +122,8 @@ fn options(layout: &Layout, cx: &App) -> WindowOptions {
             traffic_light_position: Some(point(px(14.), px(19.))),
             ..TitleBar::title_bar_options()
         }),
-        app_id: Some("paguri".into()),
+        // The name of the entry in the launcher of Linux.
+        app_id: Some("dev.shoal.Paguri".into()),
         ..TitleBar::window_options()
     }
 }

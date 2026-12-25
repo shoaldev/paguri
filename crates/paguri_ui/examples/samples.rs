@@ -1,4 +1,4 @@
-//! For developers: the window and the tray with made-up sessions and a made-up AWS (004 to 010 and 012,
+//! For developers: the window and the tray with made-up sessions and a made-up AWS (004 to 012,
 //! quickstart.md). Everything it writes, also its AWS files, is in `target/paguri-samples`. Cargo never puts an example into the program.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -21,7 +21,7 @@ use paguri_service::iam::Iam;
 use paguri_service::keychain::Keychain;
 use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
-use paguri_service::{Config, Service};
+use paguri_service::{Config, Service, Updates};
 use secrecy::SecretString;
 use serde_json::json;
 
@@ -187,6 +187,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         sso,
         saml,
         iam,
+        updates: Updates::new(
+            env!("CARGO_PKG_VERSION"),
+            Client::stand_in("us-east-1", |_| async {
+                Answer::Ok(r#"[{"tag_name": "v99.0.0"}]"#.into())
+            }),
+        ),
         now: Arc::new(SystemTime::now),
     });
     paguri_ui::run(service, folder);

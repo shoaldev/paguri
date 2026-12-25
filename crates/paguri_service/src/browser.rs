@@ -287,8 +287,18 @@ async fn has_proxy() -> bool {
     }
 }
 
+/// Windows would look in the folder of Paguri first, where a download can have the same name.
+fn of_system(program: &str) -> PathBuf {
+    match env::var_os("SystemRoot") {
+        Some(root) if cfg!(windows) => Path::new(&root)
+            .join("System32")
+            .join(format!("{program}.exe")),
+        _ => program.into(),
+    }
+}
+
 async fn ask((program, arguments): (&str, &[&str])) -> Option<String> {
-    let mut question = Command::new(program);
+    let mut question = Command::new(of_system(program));
     question
         .args(arguments)
         .stdin(Stdio::null())
@@ -363,7 +373,7 @@ async fn end(child: Child) {
     if let Some(id) = child.id() {
         let id = id.to_string();
         let mut command = if cfg!(windows) {
-            let mut command = Command::new("taskkill");
+            let mut command = Command::new(of_system("taskkill"));
             command.args(["/PID", &id]);
             command
         } else {

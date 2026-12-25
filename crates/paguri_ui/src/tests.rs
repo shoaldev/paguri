@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::WindowExt as _;
@@ -19,6 +19,8 @@ use gpui_kit::{
     SystemNotification, SystemNotificationResponse, Task, TestAppContext, VisualTestContext,
     Window,
 };
+use paguri_aws::Client;
+use paguri_aws::stand_in::Answer;
 use paguri_core::aws_files::Paths;
 use paguri_core::integration::IntegrationId;
 use paguri_core::keys::{AccessKeys, Keys};
@@ -26,7 +28,7 @@ use paguri_core::layout::Layout;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Access, Assumer, Draft, Session, SessionId, SessionKind, State};
 use paguri_core::workspace::{Method, Store};
-use paguri_service::{Command, Commands, Config, Error, prepare};
+use paguri_service::{Command, Commands, Config, Error, Updates, prepare};
 use tokio::sync::{mpsc, oneshot};
 
 use common::{Aws, Company, HOUR, PAGE as COMPANY_PAGE, Person, Sts, role};
@@ -69,6 +71,8 @@ struct Harness<'a> {
     aws: Aws,
     company: Company,
     sts: Sts,
+    /// What GitHub says of Paguri.
+    releases: Arc<Mutex<&'static str>>,
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -137,6 +141,8 @@ impl<'a> Harness<'a> {
         let company = Company::new(&aws);
         let saml = company.saml(&data);
         let sts = Sts::new(&aws);
+        let releases = Arc::new(Mutex::new("[]"));
+        let told = releases.clone();
         let iam = sts.iam();
         let others: paguri_service::Source = Arc::new(move |_, session| {
             let (reply, answer) = oneshot::channel();
@@ -151,6 +157,13 @@ impl<'a> Harness<'a> {
             sso: aws.sso(),
             saml,
             iam,
+            updates: Some(Updates {
+                running: "0.1.0".parse().unwrap(),
+                client: Arc::new(Client::stand_in("us-east-1", move |_| {
+                    let answer = Answer::Ok((*told.lock().unwrap()).into());
+                    async { answer }
+                })),
+            }),
             now: Arc::new(move || clock.now()),
         };
         let (commands, runner) = prepare(config).unwrap();
@@ -170,6 +183,7 @@ impl<'a> Harness<'a> {
             aws,
             company,
             sts,
+            releases,
         };
         harness.settle();
         harness
@@ -364,7 +378,7 @@ fn open(
         gpui_kit::init(cx);
         theme::install(cx);
         bind_keys(cx);
-        cx.set_app_identity("dev.coris.paguri", "Paguri");
+        cx.set_app_identity("dev.shoal.Paguri", "Paguri");
         // Animations follow the clock of the computer, not that of the test.
         cx.set_reduce_motion(true);
         let has_tray = Rc::new(move |_: &App| Task::ready(tray.get()));
@@ -1768,6 +1782,41 @@ fn says_once_that_there_is_no_network(cx: &mut TestAppContext) {
     app.answer(Ok(()));
     app.closed();
     assert_eq!(app.messages(), 0);
+}
+
+// 011: a newer Paguri.
+
+const NEWER: &str = r#"[{"tag_name": "v0.2.0"}]"#;
+const RELEASE: &str = "https://github.com/shoaldev/paguri/releases/tag/v0.2.0";
+const DAY: Duration = Duration::from_secs(24 * HOUR);
+
+#[gpui_kit::test]
+fn says_once_that_there_is_a_newer_version(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    assert_eq!(app.messages(), 0);
+    *app.releases.lock().unwrap() = NEWER;
+    app.wait(DAY);
+    assert_eq!(app.messages(), 1);
+    app.click("Open page");
+    assert_eq!(app.cx.opened_url().as_deref(), Some(RELEASE));
+    app.closed();
+    app.wait(DAY);
+    assert_eq!(app.messages(), 0);
+}
+
+#[gpui_kit::test]
+fn the_check_for_versions_is_an_option(cx: &mut TestAppContext) {
+    let mut app = Harness::new(cx);
+    app.click("Options");
+    assert!(!app.has("What is new"));
+    app.click("Check for a new version once a day");
+    *app.releases.lock().unwrap() = NEWER;
+    app.wait(DAY);
+    assert_eq!(app.messages(), 0, "nobody is asked");
+    app.click("Check for a new version once a day");
+    assert_eq!(app.messages(), 1, "asks at once");
+    app.click("What is new");
+    assert_eq!(app.cx.opened_url().as_deref(), Some(RELEASE));
 }
 
 // 008, story 1: without the window.

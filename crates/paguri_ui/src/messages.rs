@@ -35,6 +35,7 @@ pub struct Message {
 
 const LOG_IN: &str = "Log in";
 pub const ENTER_CODE: &str = "Enter code";
+const OPEN_PAGE: &str = "Open page";
 
 /// The assumer of a chained session.
 pub struct StartsFrom {
@@ -197,6 +198,7 @@ pub fn about(event: &Event, snapshot: &Snapshot) -> Option<(Message, u64)> {
             let message = code_needed(*id, user, &named(sessions), *ends_at);
             (message, id.number())
         }
+        Event::NewVersion(version) => (new_version(version), NEW_VERSION),
         Event::NoRoles(id) => (no_roles(alias(*id)), id.number()),
         Event::StoppedByAnother {
             stopped,
@@ -254,6 +256,17 @@ pub const NETWORK: u64 = u64::MAX;
 
 /// The same for the missing tray.
 pub const NO_TRAY: u64 = u64::MAX - 1;
+
+/// The same for a new version of Paguri.
+pub const NEW_VERSION: u64 = u64::MAX - 2;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn new_version(version: &impl std::fmt::Display) -> Message {
+    let text = format!("You have {VERSION}. The page says what is new and how to get it.");
+    let title = format!("Paguri {version} is out");
+    Message::new(Level::Information, title, text).offering(OPEN_PAGE, NEW_VERSION)
+}
 
 /// Said once ever.
 pub fn no_tray() -> Message {
@@ -561,7 +574,10 @@ pub fn show(
             let offer = message.offers.map(|(name, number)| {
                 let (note, view) = (note.clone(), view.clone());
                 let press = on_click(move |window, cx| {
-                    let _ = view.update(cx, |v, _| v.log_in(number));
+                    let _ = view.update(cx, |v, cx| match number {
+                        NEW_VERSION => v.open_release_page(cx),
+                        _ => v.log_in(number),
+                    });
                     note.update(cx, |note, cx| note.dismiss(window, cx));
                 });
                 button("log-in-again", name, None, false, press)

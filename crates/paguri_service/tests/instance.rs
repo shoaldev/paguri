@@ -200,12 +200,9 @@ fn another_process_gets_keys() {
         }
     });
     assert!(start.elapsed() < Duration::from_secs(5));
-    #[cfg(windows)]
-    {
-        fs::write(folder.path().join("paguri/instance.pid"), "1").unwrap();
-        let why = key(folder.path(), SESSION).unwrap_err();
-        assert!(why.starts_with("Another program answers"), "{why}");
-    }
+    fs::write(folder.path().join("paguri/instance.proof"), "1").unwrap();
+    let why = key(folder.path(), SESSION).unwrap_err();
+    assert!(why.starts_with("Another program answers"), "{why}");
     child.kill().unwrap();
     child.wait().unwrap();
     // Its socket is still there.

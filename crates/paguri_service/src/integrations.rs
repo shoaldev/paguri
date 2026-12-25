@@ -114,6 +114,7 @@ pub(crate) enum Answer {
     KeysForgotten(SessionId, Result<(), Error>),
     Tested(u64, SessionId, Result<Passed, Error>),
     Console(SessionId, u64, Result<SecretString, Error>),
+    Releases(Option<Vec<String>>),
 }
 
 impl Integrations {
@@ -431,6 +432,7 @@ impl Runner {
             Answer::KeysKept(id, old, result) => self.keys_kept(id, old, result),
             Answer::KeysForgotten(id, result) => self.keys_forgotten(id, result),
             Answer::Tested(request, id, result) => self.tested(request, id, result),
+            Answer::Releases(tags) => self.releases_came(tags),
             Answer::Console(id, request, result) => self.console_came(id, request, result),
         }
     }

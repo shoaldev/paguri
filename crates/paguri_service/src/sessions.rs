@@ -20,6 +20,7 @@ use crate::codes::Codes;
 use crate::console::Console;
 use crate::integrations::{self, Integrations, Task};
 use crate::outage::Outage;
+use crate::updates::Look;
 use crate::{About, Command, Config, Error, Event, HandedOut, KeysFuture, Kind, Snapshot};
 
 /// Timers stand still while the computer sleeps, so the clock is looked at instead.
@@ -68,6 +69,7 @@ pub struct Runner {
     /// Of what is in the form.
     pub(crate) test: Option<Asked>,
     pub(crate) outage: Outage,
+    pub(crate) look: Look,
     /// For want of a login or a code. Some may be deleted.
     pub(crate) stopped: HashSet<SessionId>,
     /// When the clock was looked at.
@@ -220,6 +222,7 @@ impl Runner {
             codes: Codes::default(),
             test: None,
             outage: Outage::default(),
+            look: Look::default(),
             stopped: HashSet::new(),
             last_look,
             woke_at: None,
@@ -245,6 +248,7 @@ impl Runner {
                     self.look_at_the_clock();
                     self.look_at_the_outage();
                     self.look_at_the_logins();
+                    self.look_for_a_version();
                 }
             }
             self.publish();
@@ -347,6 +351,7 @@ impl Runner {
                     Ok(())
                 });
             }
+            Command::LookForVersions(look) => self.set_look_for_versions(look),
             Command::HandOut { session, answer } => self.hand_out(session, answer),
             Command::Start { session, agreement } => self.start(session, agreement),
             Command::Stop(session) => self.stop(session),
@@ -375,7 +380,10 @@ impl Runner {
         of_profile.map(Session::id).collect()
     }
 
-    fn change(&mut self, change: impl FnOnce(&mut Workspace) -> paguri_core::Result<()>) -> bool {
+    pub(crate) fn change(
+        &mut self,
+        change: impl FnOnce(&mut Workspace) -> paguri_core::Result<()>,
+    ) -> bool {
         let result = self.store.change(change);
         result.map_err(|e| self.fail(About::Nothing, e)).is_ok()
     }
@@ -1066,6 +1074,8 @@ impl Runner {
             method: workspace.method(),
             console_hours: workspace.console_hours(),
             segments: workspace.segments().to_vec(),
+            looks_for_versions: workspace.looks_for_versions(),
+            newer: self.look.newer.clone().map(Box::new),
             opening: {
                 let mut opening: Vec<_> = self.consoles.keys().copied().collect();
                 opening.sort_unstable();

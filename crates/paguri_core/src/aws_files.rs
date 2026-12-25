@@ -257,11 +257,11 @@ pub fn put(
         let old = record(store, &target, profile, in_config).cloned();
 
         // Both copies before the first change.
-        if foreign && let Some(bytes) = &credentials.bytes {
-            keep_copy(&paths.credentials, bytes)?;
+        if foreign {
+            keep_copy(store, &paths.credentials, &credentials)?;
         }
-        if in_the_way && let Some(bytes) = &config.bytes {
-            keep_copy(&paths.config, bytes)?;
+        if in_the_way {
+            keep_copy(store, &paths.config, &config)?;
         }
         let known = old.as_ref().map_or(&[][..], |r| &r.lines);
         let (content, written) = match entry {
@@ -487,9 +487,29 @@ fn copies(path: &Path) -> impl Iterator<Item = PathBuf> {
     })
 }
 
-fn keep_copy(path: &Path, content: &[u8]) -> Result<()> {
+/// Without our entries: nobody would take their keys out of the copy.
+fn keep_copy(store: &Store, path: &Path, content: &Content) -> Result<()> {
+    if content.bytes.is_none() {
+        return Ok(());
+    }
+    let mut document = content.document.clone();
+    let target = file::resolve(path)?;
+    let owned = store.workspace().owned.iter();
+    let mut ours: Vec<_> = owned.filter(|e| e.file == target).cloned().collect();
+    while let Some(entry) = ours.pop() {
+        let heir = document.remove(
+            &entry.profile,
+            &entry.lines,
+            entry.added_newline,
+            entry.config,
+        );
+        let mut ours = ours.iter_mut();
+        if let Some(heir) = ours.find(|e| Some(e.profile.as_str()) == heir.as_deref()) {
+            heir.added_newline = true;
+        }
+    }
     for copy in copies(path) {
-        if file::create(&copy, content)? {
+        if file::create(&copy, &document.to_bytes())? {
             break;
         }
     }
@@ -705,6 +725,25 @@ mod tests {
         assert_eq!(fs::read_to_string(second).unwrap(), "[p]\nk = second\n");
         let first = f.aws().join("credentials.before-paguri");
         assert_eq!(fs::read_to_string(first).unwrap(), "first");
+    }
+
+    #[test]
+    fn a_copy_has_no_keys_of_ours() {
+        // Without a newline at the end, which ours add.
+        let mine = "# mine\n[p]\nk = v";
+        let mut f = Fixture::with(mine, "");
+        for name in ["q", "r"] {
+            let profile = ProfileName::new(name).unwrap();
+            let keys = keys(7);
+            let entry = Entry::Keys(&keys);
+            put(&mut f.store, &f.paths, &profile, entry, "eu-west-1", None).unwrap();
+        }
+        assert!(f.credentials().contains("ASIA7"));
+        let agreement = f.ask().agreement;
+        assert_eq!(f.put(1, Some(&agreement)).unwrap(), Put::Written);
+        let copy = fs::read_to_string(f.aws().join("credentials.before-paguri"));
+        assert_eq!(copy.unwrap(), mine);
+        assert_eq!(f.credentials().matches("ASIA7").count(), 2);
     }
 
     #[test]

@@ -636,6 +636,7 @@ pub fn with_active_session(folder: &Path) -> (Service, mpsc::UnboundedReceiver<E
         }),
         saml: saml(),
         iam: iam(),
+        updates: None,
         now: Arc::new(SystemTime::now),
     });
     let service = service.unwrap();

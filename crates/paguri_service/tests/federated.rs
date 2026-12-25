@@ -76,6 +76,7 @@ impl App {
             sso,
             saml,
             iam: common::iam(),
+            updates: None,
             now: Arc::new(move || clock.now()),
         };
         let (commands, runner) = prepare(config).unwrap();
