@@ -90,6 +90,13 @@ comments, order and line endings of what the user wrote.
   the same user gets them. Each answer begins with the random number in `instance.proof`, which another
   program that took the name of the pipe cannot know.
 
+## Site
+
+`site/` holds the home page and the docs (`site/content/docs`): Fumadocs on TanStack Start, as in Coris, every
+page rendered to HTML at build time, no server. `.github/workflows/pages.yml` builds it, adds
+`assets/site/install.sh` and deploys both ([013](../specs/013-website/spec.md)). Its icons are those of
+`crates/paguri_ui/assets`.
+
 ## Milestones
 
 In the order they are built; the numbers only say when a spec was written. Risky things first, and
@@ -110,6 +117,7 @@ log in that way (decided 2026-12-24), but 003, 005 and 006 were built by then; i
 | [`010-session-tools`](../specs/010-session-tools/spec.md) | Web console, Copy, filters, segments, columns | M | 006 |
 | [`009-credential-process`](../specs/009-credential-process/spec.md) | The second way to hand out keys | M | 006 |
 | [`011-release`](../specs/011-release/spec.md) | Security review, installers | L | all |
+| [`013-website`](../specs/013-website/spec.md) | Home page and docs on GitHub Pages | S | 011 |
 
 Built so far: 001 to 012. The first alpha, `v0.1.0-alpha.1`, came out on 2026-12-25.
 

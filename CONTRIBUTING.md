@@ -61,6 +61,24 @@ git config core.hooksPath .githooks
 - Prefer rebasing onto `main` over merge commits; squash fix-up commits
   before merging so every commit on `main` follows the convention.
 
+## Site and docs
+
+The home page and the docs are in `site/` (Node.js 22 or newer); each docs page is an MDX file in
+`site/content/docs`. Describe only what a release does: the rest goes on the page "Not supported yet". A
+change of a label, a message or a default in the app changes its page in the same commit.
+
+```sh
+cd site
+npm ci
+npm run dev      # http://localhost:3000/paguri/
+npm run build    # the static site, in dist/client
+```
+
+The pictures of the app are of `cargo run -p paguri_ui --example samples`, never of a real account.
+
+After a release, `release.yml` starts `pages.yml` on `main`, which deploys the site and
+`assets/site/install.sh` to GitHub Pages. It can also be run by hand (Actions › Pages › Run workflow).
+
 ## Versioning and releases
 
 Paguri uses [Semantic Versioning](https://semver.org). Before 1.0, a minor

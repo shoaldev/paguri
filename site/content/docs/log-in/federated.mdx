@@ -1,0 +1,105 @@
+---
+title: IAM Role Federated (SAML)
+description: Log in on your company’s own page and take a role in AWS.
+---
+
+Use this when your company has a login page of its own for AWS, for example through Google Workspace, Okta
+or Azure AD. If you have a guide that was written for Leapp, follow it: the fields are the same.
+
+<Callout title="Is this for work?">
+  Ask the people who run your cloud before you use an alpha with their accounts.
+</Callout>
+
+## What you need
+
+- From your company: a role ARN, the address of the login page (SAML 2.0 Url) and the ARN of the identity
+  provider.
+- On your computer: Chrome, Edge, Brave or Chromium. Firefox and Safari do not work for this login.
+
+Any page that ends at the SAML address of AWS should work. So far the project has tried Google Workspace
+only.
+
+## Add the session
+
+<Steps>
+
+<Step>
+
+Choose **+** in the top bar. The access method is **AWS IAM Role Federated**.
+
+</Step>
+
+<Step>
+
+Fill in the form.
+
+<div className="mx-auto max-w-[430px]">
+
+![The form for a new session with the fields of IAM Role Federated](./federated.png)
+
+</div>
+
+| Field | What to put in |
+| --- | --- |
+| Named profile | The name your tools will use. If your team shares files made with sops, take the name they agreed on. |
+| Session Alias | A name for you, shown in the table. |
+| Region | Where you work most. |
+| Role ARN | `arn:aws:iam::111122223333:role/Developer` |
+| SAML 2.0 Url | The address of the login page. Addresses you used before are in the list. |
+| Identity Provider | `arn:aws:iam::111122223333:saml-provider/Example`. The account number must be that of the role. |
+
+</Step>
+
+<Step>
+
+Choose **Create Session**.
+
+</Step>
+
+</Steps>
+
+## Start it
+
+Start the session. A small browser window opens on your company’s page. Log in there, with your second
+factor if it asks for one. The window closes by itself and the session is active. If it stays open at a
+page of AWS, choose **Continue** in Paguri.
+
+Then check it:
+
+```sh
+aws sts get-caller-identity --profile example
+```
+
+`Account` and `Arn` should be those of your role.
+
+## How long it lasts
+
+Keys last one hour, and Paguri renews them before they end. While your company’s login is valid, this
+happens without a window. When the page wants you again, a notification says so; choose **Log in**.
+
+Sessions with the same address share one login. To log out, open **Options → IdP Url**.
+
+## When it does not work
+
+### The login does not give the role
+
+Paguri shows the roles that your login does include. Choose one and it is saved in the session. If the
+one you need is missing, your administrator has to add it.
+
+### AWS refused the login
+
+The role or the identity provider does not accept it. Compare both ARNs with those you were given, letter
+by letter, then ask your administrator.
+
+### The page refuses the browser
+
+Some companies allow only browsers they manage. The login window is a separate browser profile without
+your extensions, so it can be refused. Paguri does not work around this; ask your administrator.
+
+If the terminal shows another account than the session, see
+[Troubleshooting](/docs/reference/troubleshooting#the-terminal-shows-another-account).
+
+## What is kept
+
+The login stays in that browser profile, which only Paguri uses. Paguri does not read your password or the
+cookies in it. More in [Security and privacy](/docs/reference/security).

@@ -1,0 +1,62 @@
+---
+title: How keys are handed out
+description: What Paguri writes to your AWS files, and what it leaves alone.
+---
+
+Tools find keys through two files in the folder `.aws` of your home: `credentials` and `config`. If you
+have set `AWS_SHARED_CREDENTIALS_FILE` or `AWS_CONFIG_FILE`, Paguri uses those files instead.
+
+There are two ways, and you choose in **Options → General → Method**.
+
+| | `credential-file-method` | `credential-process-method` |
+| --- | --- | --- |
+| Keys on disk | Yes, for as long as the session is active | No |
+| Works with | Every tool that reads the AWS files | Tools that know `credential_process`; some older ones do not |
+| In a container | Yes, with the folder mounted | No |
+| A run longer than an hour | The tool has to read the file again | The tool asks again by itself |
+
+The first is the default, as in Leapp.
+
+## The credentials file
+
+When a session starts, Paguri writes its temporary keys under the name of its profile:
+
+```ini title="~/.aws/credentials"
+[shop-prod]
+aws_access_key_id = ASIA…
+aws_secret_access_key = …
+aws_session_token = …
+region = ap-southeast-1
+```
+
+It replaces them ten minutes before they end, and removes the entry when the session stops or you quit. If
+the computer loses power, the next start of Paguri removes what was left.
+
+## credential_process
+
+Here the entry has no keys. It names a command that tools run when they need some:
+
+```ini title="~/.aws/config"
+[profile shop-prod]
+credential_process = /Applications/Paguri.app/Contents/MacOS/paguri session generate 12
+region = ap-southeast-1
+```
+
+Paguri answers from memory. It has to be open, and the session active; if not, the tool shows a sentence
+that says so. Only programs that run as you get an answer. `sudo terraform` does not, since that runs as
+another user.
+
+## Entries you already have
+
+Paguri changes only what it wrote itself. Everything else in both files stays as it is, with your comments
+and your order.
+
+If a session needs a name that is in use, Paguri asks **Replace shop-prod?** and says which file is
+concerned. When you agree, it first keeps a copy that ends in `.before-paguri`. It never overwrites such a
+copy.
+
+Tools look at `config` before `credentials` for some settings. That is why Paguri may also ask about role
+and Single Sign-On lines there. It takes out only those; the rest of the entry stays.
+
+If another program changes an entry of an active session, Paguri notices, leaves the entry alone and stops
+the session.

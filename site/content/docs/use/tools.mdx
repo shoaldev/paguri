@@ -1,0 +1,72 @@
+---
+title: sops, kustomize and Terraform
+description: Use a session in the tools that read AWS profiles.
+---
+
+Paguri writes to the AWS files that the tools of AWS and its libraries read. A tool that knows AWS
+profiles needs nothing else. Start the session first.
+
+## With a name in the shell
+
+```sh tab="macOS and Linux"
+export AWS_PROFILE=shop-prod
+aws s3 ls
+terraform plan
+```
+
+```powershell tab="PowerShell"
+$env:AWS_PROFILE = "shop-prod"
+aws s3 ls
+terraform plan
+```
+
+It holds for that terminal. For one command, write the name before it: `AWS_PROFILE=shop-prod aws s3 ls`.
+
+## sops
+
+sops can keep the profile name in the file it encrypts. Then everyone who opens the file needs a profile
+with that name:
+
+```yaml title=".sops.yaml"
+creation_rules:
+  - path_regex: secrets/.*\.yaml$
+    kms: arn:aws:kms:ap-southeast-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab
+    aws_profile: shop-prod
+```
+
+Give your session the name `shop-prod`, start it, and `sops secrets/app.yaml` opens. Without
+`aws_profile`, sops uses `AWS_PROFILE`.
+
+## kustomize
+
+kustomize itself does not talk to AWS; plugins such as ksops do, through sops. They take `AWS_PROFILE`
+from the shell:
+
+```sh
+AWS_PROFILE=shop-prod kustomize build --enable-alpha-plugins --enable-exec overlays/production
+```
+
+## Terraform
+
+Use `AWS_PROFILE`, or name the profile in the provider:
+
+```hcl
+provider "aws" {
+  region  = "ap-southeast-1"
+  profile = "shop-prod"
+}
+```
+
+A long `apply` reads its keys when it starts, and they last an hour. If yours run longer,
+[credential_process](/docs/reference/keys#credential_process) lets Terraform ask for new ones.
+
+## In a container
+
+Let the container read your AWS folder:
+
+```sh
+docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE=shop-prod amazon/aws-cli sts get-caller-identity
+```
+
+This works with the default way of handing out keys. With `credential_process` it does not, because
+Paguri is not inside the container.

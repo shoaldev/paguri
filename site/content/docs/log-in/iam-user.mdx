@@ -1,0 +1,46 @@
+---
+title: IAM User and MFA
+description: Keep access keys in the keychain and give tools temporary ones.
+---
+
+Use this when you have an access key ID and a secret. If your company offers another way to log in, take
+that one: access keys work until somebody deletes them.
+
+## Add the session
+
+Choose **+** in the top bar, then the access method **AWS IAM User**.
+
+| Field | What to put in |
+| --- | --- |
+| Named profile | The name your tools will use. |
+| Session Alias | A name for you, shown in the table. |
+| Region | Where you work most. |
+| Mfa Device | Optional. The ARN of your device, such as `arn:aws:iam::111122223333:mfa/linh`, or the serial number of a hardware token. |
+| Access Key ID | The one that begins with `AKIA`. |
+| Secret Access Key | The secret that belongs to it. |
+
+Both keys go to the keychain of your system. Paguri never shows them again and cannot copy them. To change
+them, choose **Edit Session**; empty fields keep what is saved.
+
+## Start it
+
+Tools never get the access keys. Paguri uses them to ask AWS for temporary ones that last 12 hours, and
+gives your tools those.
+
+With an MFA device, Paguri asks for the code of six digits. You type it about once in 12 hours, also if
+you restart Paguri in between. Before the keys end, a notification asks for the next code; Paguri does
+not open a window over your work.
+
+A security key that you touch (FIDO) has no code, and AWS does not take it for this.
+
+<Callout title="Without an MFA device">
+  AWS does not let temporary keys made without a code call IAM. If a tool says access denied for IAM only,
+  this is why.
+</Callout>
+
+## Check the keys
+
+**Test credentials**, in **Edit Session**, asks AWS whether they work and saves nothing.
+
+If AWS refuses keys that are right, look at the clock of your computer. AWS refuses requests from a clock
+that is wrong by more than a few minutes.

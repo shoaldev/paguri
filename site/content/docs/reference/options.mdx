@@ -1,0 +1,29 @@
+---
+title: Options
+description: Every setting, and what it changes.
+---
+
+Open them with the gear in the top bar, or from the menu of the tray icon. A change applies at once.
+
+## General
+
+| Setting | At first | What it does |
+| --- | --- | --- |
+| Default Region: AWS Region | `us-east-1` | The region of new sessions. Those you have keep theirs. |
+| AWS Credential Generation: Method | `credential-file-method` | How tools get their keys. See [How keys are handed out](/docs/reference/keys). Active sessions stop when you change it; Paguri asks first. |
+| Web Console: Session duration | 1 hour | How long a [web console](/docs/use/web-console) lasts, up to 12 hours. |
+| Updates: Check for a new version once a day | On | Asks GitHub for the list of releases and sends nothing about you. |
+| Color Theme: Color | One Dark Pro | There is only this one. |
+
+## IdP Url
+
+The login pages of your [federated sessions](/docs/log-in/federated), with whether you are logged in and
+how many sessions use each. You can add, change and delete an address, or log out of it. Logging out
+deletes the browser profile that held the login, and stops the sessions that use it.
+
+An address that sessions use cannot be deleted. Paguri names them.
+
+## Profiles
+
+Your [named profiles](/docs/use/named-profiles), with the number of sessions of each. You can add, rename
+and delete them. `default` always stays.
