@@ -5,6 +5,16 @@ All notable changes to Paguri are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.2] - 2026-12-26
+
+### Bug fixes
+
+- **ui:** Line up the name aws in the table and sidebar (011) (#5) ([`5139e81`](https://github.com/shoaldev/paguri/commit/5139e8155ca229c71412ac613d7010fb4bab503d))
+
+### Documentation
+
+- Say that the first alpha is out (011) ([`6bf5209`](https://github.com/shoaldev/paguri/commit/6bf520937da7e0415a376d031a356834125f7aa0))
+- Add the home page and the docs (013) (#4) ([`bdf4fbe`](https://github.com/shoaldev/paguri/commit/bdf4fbe1d0d74bd5ef427ea3be483883379097d4))
 ## [0.1.0-alpha.1] - 2026-12-25
 
 ### Features
