@@ -1,0 +1,103 @@
+---
+title: Install
+description: Install, update and remove Paguri on macOS, Linux and Windows.
+---
+
+<Callout type="warn" title="Is this for work?">
+  Paguri is an alpha that nobody outside the project has reviewed. Ask the people who run your cloud
+  first, and send them the [security page](/docs/reference/security).
+</Callout>
+
+## macOS and Linux
+
+One command installs or updates Paguri. Only pre-releases exist until 0.1.0, so choose the preview
+channel:
+
+```sh
+curl -fsSL https://shoaldev.github.io/paguri/install.sh | PAGURI_CHANNEL=preview sh
+```
+
+The script downloads the newest release from GitHub, checks it against the `SHA256SUMS.txt` of the
+release, and changes nothing if it does not match. It needs `curl` or `wget`, asks for no password and
+edits no shell file. If `~/.local/bin` is not on your `PATH`, it prints the line to add.
+
+You can [read the script](https://github.com/shoaldev/paguri/blob/main/assets/site/install.sh) first.
+
+| | macOS | Linux |
+| --- | --- | --- |
+| Runs on | Apple silicon and Intel | x86_64 with glibc 2.39 or newer: Ubuntu 24.04, Fedora 40 and later |
+| The app | `/Applications/Paguri.app` | `~/.local/paguri.app` and an entry in your launcher |
+| The command | `~/.local/bin/paguri` | `~/.local/bin/paguri` |
+
+Linux also needs a keychain that speaks the Secret Service protocol, such as GNOME Keyring or KWallet.
+On GNOME, the tray icon needs an extension for AppIndicator. Without it Paguri still works; closing the
+window minimizes it.
+
+## Windows
+
+1. Download `paguri-<version>-windows-x86_64-setup.exe` from the
+   [releases](https://github.com/shoaldev/paguri/releases). It needs Windows 10 or later.
+2. Open it. SmartScreen warns, because the file is not signed yet. Choose **More info**, then **Run
+   anyway**.
+
+It installs for you alone, in `%LOCALAPPDATA%\Programs\Paguri`, and needs no administrator.
+
+## Check who made it
+
+The checksum shows that a download is complete. To check that it comes from the project, use
+[minisign](https://jedisct1.github.io/minisign/) with `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` of
+the release, and the key in
+[`paguri.pub`](https://github.com/shoaldev/paguri/blob/main/assets/release/paguri.pub):
+
+```sh
+minisign -V -p paguri.pub -m SHA256SUMS.txt
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+```
+
+## Updates
+
+Paguri asks GitHub once a day for a newer version and tells you once. It does not install it: quit
+Paguri in the menu of its tray icon, then run the command or the setup file again. Your sessions and
+logins stay.
+
+**Options → General → Check for a new version once a day** turns this off.
+
+## Remove Paguri
+
+1. Log out of your integrations, in their right-click menu. That also ends the login at AWS.
+2. Quit Paguri in the menu of its tray icon.
+3. On Windows, uninstall it in the settings of the system. It asks whether to remove your logins, access
+   keys, sessions and settings too.
+4. On macOS and Linux, remove those first and then the app:
+
+```sh tab="macOS"
+paguri erase --yes
+rm -rf /Applications/Paguri.app ~/.local/bin/paguri
+```
+
+```sh tab="Linux"
+paguri erase --yes
+rm -rf ~/.local/paguri.app ~/.local/bin/paguri ~/.local/share/applications/dev.shoal.Paguri.desktop
+```
+
+Copies of your AWS files that end in `.before-paguri` stay beside them. They are yours, and may hold keys
+of your own.
+
+## From source
+
+You need the Rust toolchain through [rustup](https://rustup.rs). The exact version is pinned and
+downloaded on the first `cargo` command. On Debian and Ubuntu, install the system libraries first:
+
+```sh
+sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+  libvulkan-dev libasound2-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev \
+  libssl-dev cmake clang
+```
+
+```sh
+git clone https://github.com/shoaldev/paguri
+cd paguri
+cargo run -p paguri_ui --example samples
+```
+
+The last line opens the window with made-up sessions, so you can look around without an AWS account.

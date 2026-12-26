@@ -1,0 +1,41 @@
+---
+title: The paguri command
+description: What you can do from a terminal.
+---
+
+| Command | What it does |
+| --- | --- |
+| `paguri` | Opens the window. If Paguri runs already, shows that one. |
+| `paguri --version` | Prints the version. |
+| `paguri session generate <number>` | Prints the keys of an active session, for `credential_process`. |
+| `paguri erase` | Says what would be removed. |
+| `paguri erase --yes` | Removes it. |
+
+The install script puts the command in `~/.local/bin` on macOS and Linux. On Windows it is
+`%LOCALAPPDATA%\Programs\Paguri\paguri.exe`. It has no console of its own there, so you see its answer only
+through a pipe, as in `paguri.exe --version | more`.
+
+There is no command to start or stop a session. Use the window or [the tray](/docs/use/tray).
+
+## session generate
+
+Tools of AWS run this by themselves when you choose
+[credential_process](/docs/reference/keys#credential_process). It never opens a window, a browser or the
+app. When there are no keys, it writes one sentence that says why and ends with the code 1.
+
+<Callout type="warn" title="It prints keys">
+  Run by hand, the keys are in your terminal and in what it keeps of its output.
+</Callout>
+
+## erase
+
+Quit Paguri first. The command then removes:
+
+- its entries in your AWS files,
+- its entries in the keychain: tokens and access keys,
+- the browser profiles with the logins of your company,
+- your sessions, integrations and settings.
+
+Copies that end in `.before-paguri` stay. The login at AWS Single Sign-On also lasts until it ends by itself,
+unless you log out in the window first. To remove the app after this, see
+[Remove Paguri](/docs/install#remove-paguri).

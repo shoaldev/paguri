@@ -1,0 +1,68 @@
+---
+title: Troubleshooting
+description: What goes wrong most often, and what to do.
+---
+
+## The terminal shows another account
+
+Keys in the variables of your terminal win over every profile. Paguri cannot see them. Look for them and
+remove them:
+
+```sh
+printenv | grep AWS_
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+```
+
+If they come back in a new terminal, a file such as `~/.zshrc` or `~/.bashrc` sets them.
+
+Also look at `AWS_PROFILE`: it may name another profile than the session has.
+
+## The tool does not find the profile
+
+- Is the session active? Its dot is green.
+- Does the name match? Compare it with the column **Named Profile**, letter by letter.
+- Does the tool run as another user, with `sudo` or in a container? Then it reads another home folder. See
+  [In a container](/docs/use/tools#in-a-container).
+
+## ExpiredToken in the middle of a long run
+
+The tool read the keys once and they ended. Run it again, or choose
+[credential_process](/docs/reference/keys#credential_process), with which it can ask for new ones.
+
+## Messages of Paguri
+
+| Message | What to do |
+| --- | --- |
+| Access denied | AWS refused the role. It may have been taken from you: sync to update the list. |
+| No connection to AWS | Check the network and the proxy. Active sessions work until their keys end. |
+| System vault is locked | Unlock the keychain. On Linux, check that GNOME Keyring or KWallet runs. |
+| Login was not allowed | You chose Deny on the page of AWS. Sync to try again. |
+| No browser for the login | Install Chrome, Edge, Brave or Chromium. |
+| The login did not finish | Start the session again, and choose **Continue** when you see the page of AWS. If the page refused the browser, ask your administrator. |
+| The login window is still open | Close the browser window of the last login, then start again. |
+| The login was too old | The clock of your computer is wrong. Set it, then start again. |
+| AWS refused the login | The role or the identity provider does not accept it. Check both with your administrator. |
+| No role for AWS | Your login includes no role in AWS. Ask your administrator. |
+| The region is off | The account has not switched on this region. Choose another one. |
+| AWS refused the access keys | Check the keys, and the clock of your computer. |
+| Another program changed the profile | Something else wrote to the same entry, perhaps Leapp. Quit it, then start the session again. |
+| Cannot use the file | Another program uses the AWS file, or it has a line that Paguri does not understand. The message says which. Paguri did not change it. |
+| Paguri runs already and does not answer | End the process `paguri`, then open it again. |
+
+## credential_process fails
+
+| The tool says | What to do |
+| --- | --- |
+| Paguri is not running | Open it and start the session. |
+| … is not active | Start the session. |
+| Paguri does not have this session any more | Start one with this profile. |
+| No such file | Paguri was moved. Quit it, open it again and start the session. |
+
+If a session does not start because AWS tools cannot read the path of Paguri, move the app to a folder with
+letters, digits and spaces only.
+
+## Report a bug
+
+Open an [issue](https://github.com/shoaldev/paguri/issues) with your system, the version from
+`paguri --version` and what you did. Leave out account numbers, addresses of login pages, and keys. For a
+security problem, [report it privately](/docs/reference/security#report-a-problem).

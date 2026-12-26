@@ -1,0 +1,50 @@
+---
+title: Introduction
+description: What Paguri is, and where to start.
+---
+
+Paguri is a desktop app that logs in to AWS and hands out temporary keys. You start a session, and the
+AWS CLI, Terraform, sops or kustomize can use its named profile. You stop it, and the keys are gone.
+
+It is a native app written in Rust, for macOS, Windows and Linux. It works like Leapp: the layout, the
+names and the order of the fields are the same.
+
+<Callout type="warn" title="Alpha">
+  Expect bugs, and changes between versions. These pages describe what the app does today. What it
+  does not do is under [Not supported yet](/docs/reference/not-supported).
+</Callout>
+
+## Start here
+
+<Cards>
+  <Card title="Install" href="/docs/install" description="One command on macOS and Linux, a setup file on Windows." />
+  <Card title="Your first session" href="/docs/first-session" description="From an empty window to a working AWS command." />
+  <Card title="Coming from Leapp" href="/docs/coming-from-leapp" description="What is the same, and the few things that differ." />
+  <Card title="Security and privacy" href="/docs/reference/security" description="What is stored, where, and who Paguri talks to." />
+</Cards>
+
+## How do you log in?
+
+| Your company gives you | Use |
+| --- | --- |
+| An address that ends in `.awsapps.com/start` | [AWS Single Sign-On](/docs/log-in/single-sign-on) |
+| A login page of its own, such as Google Workspace or Okta, and a role ARN | [IAM Role Federated (SAML)](/docs/log-in/federated) |
+| A role in another account, to take from one you have | [IAM Role Chained](/docs/log-in/chained) |
+| An access key ID and a secret | [IAM User and MFA](/docs/log-in/iam-user) |
+
+## The window
+
+![The main window: a sidebar with integrations and segments, a table of sessions, and a bar with Start Session](./window.png)
+
+- **Left: the sidebar.** Pinned sessions, your integrations and the views you saved.
+- **Center: the sessions.** One row for each role. Active ones are on top, with a green dot.
+- **Bottom: the selected session.** Start or stop it, open the web console, or change its region and
+  profile. A right click on a row has the same and more.
+
+## Three words to know
+
+| Word | What it means |
+| --- | --- |
+| Session | One role in one account that you can start and stop. |
+| Named profile | The name your tools use: `AWS_PROFILE` or `--profile`. Sessions can share one; then one of them runs at a time. |
+| Integration | A connection that brings in sessions by itself, such as AWS Single Sign-On. |

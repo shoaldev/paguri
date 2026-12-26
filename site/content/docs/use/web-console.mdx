@@ -1,0 +1,37 @@
+---
+title: Web console and Copy
+description: Open AWS in the browser as the role of a session, or copy its details.
+---
+
+## Open the web console
+
+Right-click a session and choose **Open Web Console**, use the icon at the bottom, or click the row with
+<kbd>Ctrl</kbd> (<kbd>⌘</kbd> on macOS). Your browser opens AWS with the role and the region of the
+session. The session does not have to be active, and does not become so.
+
+An IAM User session has no web console here: AWS gives this only to roles.
+
+If the browser already shows another account, AWS asks you to sign out of it first.
+
+### How long it lasts
+
+**Options → General → Web Console** sets it, from 1 to 12 hours. If the role allows less, the console lasts
+as long as the keys. A chained session has one hour at most.
+
+## Copy
+
+The right-click menu has **Copy** with the details that the session has:
+
+| | Single Sign-On | Federated and chained | IAM User |
+| --- | --- | --- | --- |
+| Account Number | Yes | Yes | |
+| Role Arn | | Yes | |
+| Profile name | Yes | Yes | Yes |
+| Web Console Url | Yes | Yes | |
+
+For Single Sign-On, the real ARN has an ending that only AWS knows, so Paguri does not guess it.
+
+<Callout type="warn" title="Do not share the console address">
+  Whoever has it gets into AWS with your role, for 15 minutes and without a login. It stays in your
+  clipboard, and in its history if you have one.
+</Callout>

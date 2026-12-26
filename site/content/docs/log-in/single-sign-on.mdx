@@ -1,0 +1,53 @@
+---
+title: AWS Single Sign-On
+description: Log in once and have every account and role as a session.
+---
+
+Use this when you reach AWS through a portal, at an address such as
+`https://example.awsapps.com/start`. AWS now calls this IAM Identity Center.
+
+## Add the integration
+
+Choose **Add Integration** in the sidebar.
+
+| Field | What to put in |
+| --- | --- |
+| Integration type | AWS Single Sign-On. It is the only one. |
+| Alias | A name for you. |
+| Portal Url | The address of the portal. |
+| Aws Region | Where Single Sign-On is set up, not where you work. |
+
+When you choose **Add integration**, Paguri asks AWS whether there is a portal at this address. If the
+form says there is none, check the address and the region.
+
+Then your browser opens. Compare the code on the page with the one in Paguri, and allow access. It is your
+normal browser, so a login that you already have there is used.
+
+## The sessions
+
+Every role in every account becomes a session, named after the account. New ones have the named profile
+`default` and your default region. You can change both; the rest comes from AWS and cannot be edited.
+
+**Sync** brings the list up to date. The one in the top bar syncs all integrations and logs in to those
+that are logged out; the one in the right-click menu of an integration syncs only that one.
+
+- Roles you got since then appear.
+- Roles that were taken from you stop and go.
+- Profiles, regions and pins that you set stay.
+
+If you delete a session, the next sync brings it back.
+
+## When the login ends
+
+Your company decides how long a login lasts. If a session is active, a notification says so 15 minutes
+before, with a button to log in again. If you do nothing, the active sessions stop, and the next one you
+start asks for the login first.
+
+## Rename, log out, delete
+
+These are in the right-click menu of the integration.
+
+- **Edit** changes the alias. Another address or region is another integration: add a new one.
+- **Logout** ends the login, also at AWS, and removes the sessions. Paguri remembers their profiles,
+  regions and pins for the next login.
+- **Delete** removes the integration with its sessions and its login.

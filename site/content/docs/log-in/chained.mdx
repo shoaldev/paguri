@@ -1,0 +1,43 @@
+---
+title: IAM Role Chained
+description: Take a role from another session, also in another account.
+---
+
+Use this when you may assume a role from one you already have. The session you start from is called the
+**assumer**. It can be a Single Sign-On, a federated or an IAM User session, but not another chained one.
+
+## Add the session
+
+Right-click the assumer and choose **Create Chained Session**. Or choose **+** in the top bar and the
+access method **AWS IAM Role Chained**.
+
+| Field | What to put in |
+| --- | --- |
+| Named profile | The name your tools will use. |
+| Session Alias | A name for you, shown in the table. |
+| Region | Where you work most. |
+| Role ARN | `arn:aws:iam::111122223333:role/BillingAudit` |
+| Role Session Name | Optional. The name that shows in CloudTrail, 2 to 64 letters, digits and `_ + = , . @ -`. Empty means `paguri-` and your user name on this computer. |
+| Assumer Session | The session to start from. |
+
+## Start it
+
+You start only the chained session. Paguri gets keys for the assumer by itself and does not make it
+active. If the assumer needs a login or an MFA code, that comes first.
+
+Keys last one hour, the most that AWS allows for a role taken from a role. Paguri renews them.
+
+## When access is denied
+
+The message says which step failed.
+
+- **The assumer may not assume this role.** The trust policy of the role must name it. Only the people who
+  run that account can change this.
+- **The role asks for an MFA code.** Then the assumer must be an [IAM User](/docs/log-in/iam-user) with an
+  MFA device. AWS refuses the others.
+- **The assumer is not allowed any more.** Its role was taken away. Edit the session and choose another
+  assumer.
+
+**Test credentials**, in **Edit Session**, tries this without starting anything.
+
+Deleting an assumer also deletes the sessions that start from it. Paguri names them first.

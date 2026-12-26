@@ -1,0 +1,40 @@
+---
+title: Tray and notifications
+description: Paguri works on while its window is closed.
+---
+
+## Close the window
+
+Closing the window does not quit Paguri. It goes on in the tray, or in the menu bar on macOS, and keeps
+your keys fresh. To open the window again, choose **Show Paguri** in the menu of the icon, or start Paguri
+again.
+
+The icon has three looks: nothing is active, something is active, a login has ended.
+
+## The menu
+
+- **Active sessions** come first, with a check mark. A click stops one.
+- **Pinned sessions** follow. A click starts one. Pin a session with **Pin** in its right-click menu.
+- **Sync** brings all integrations up to date.
+- **Options** opens the options.
+- **Quit Paguri** stops all sessions, removes their keys from your AWS files and ends the app. It does not
+  ask.
+
+## Fresh keys
+
+Paguri gets new keys ten minutes before the old ones end. After your computer wakes up, it checks within seconds.
+
+Without a network, sessions stay active. A message says until when their keys work, and goes away when the
+network is back.
+
+## Notifications
+
+You get one when only you can go on: a login ends soon or has ended, or an MFA code is needed. The button
+in it takes you there. While the window is closed, problems with a session come as a notification too.
+
+Paguri never opens a login window by itself to renew keys.
+
+## Linux without a tray
+
+Some desktops show no tray icons. On GNOME you need an extension for AppIndicator. Without one, Paguri
+says so once, and closing the window minimizes it.

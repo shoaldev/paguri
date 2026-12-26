@@ -1,0 +1,72 @@
+---
+title: Your first session
+description: From an empty window to a working AWS command.
+---
+
+This page uses [AWS Single Sign-On](/docs/log-in/single-sign-on). If your company gave you a role ARN and
+a login page of its own, follow [IAM Role Federated](/docs/log-in/federated) instead and come back for
+the last step.
+
+You need the AWS CLI to try the result, and the address of your portal. It looks like
+`https://example.awsapps.com/start`.
+
+<Steps>
+
+<Step>
+
+### Add the integration
+
+In the sidebar, choose **Add Integration** and fill in the form.
+
+| Field | What to put in |
+| --- | --- |
+| Alias | A name for you, such as `Example Corp`. |
+| Portal Url | The address you open to reach AWS. |
+| Aws Region | Where Single Sign-On is set up. That may not be where you work; ask if you do not know. |
+
+</Step>
+
+<Step>
+
+### Log in
+
+Your browser opens on a page of AWS. Check that the code there is the same as in Paguri, then allow
+access.
+
+Every account and role you have is now a row in the table.
+
+</Step>
+
+<Step>
+
+### Start a session
+
+Select a role that can only read, and choose **Start Session** at the bottom. The dot turns green.
+
+If you already have a profile named `default` in your AWS files, Paguri asks before it
+[replaces it](/docs/reference/keys#entries-you-already-have), and keeps a copy.
+
+</Step>
+
+<Step>
+
+### Use it
+
+New sessions have the named profile `default`, so tools find it without being told:
+
+```sh
+aws sts get-caller-identity
+```
+
+`Account` and `Arn` should be those of the role you started. If they are not, see
+[The terminal shows another account](/docs/reference/troubleshooting#the-terminal-shows-another-account).
+
+</Step>
+
+</Steps>
+
+## Next
+
+- Give your sessions the profile names that your team uses: [Named profiles](/docs/use/named-profiles).
+- Close the window. Paguri keeps the keys fresh from [the tray](/docs/use/tray).
+- Stop the session, or quit Paguri. The keys go from your AWS files.

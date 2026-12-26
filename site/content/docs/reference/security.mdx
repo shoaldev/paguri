@@ -1,0 +1,54 @@
+---
+title: Security and privacy
+description: What is stored, where, and who Paguri talks to.
+---
+
+<Callout type="warn" title="Not reviewed by anybody outside">
+  Paguri is an alpha. The project reviewed its own code, with an AI agent. If you decide for a company,
+  read [SECURITY.md](https://github.com/shoaldev/paguri/blob/main/SECURITY.md): it has every detail and
+  what the review found.
+</Callout>
+
+## What is stored
+
+| What | Where |
+| --- | --- |
+| Tokens of AWS Single Sign-On, access keys of an IAM User, keys got with an MFA code | The keychain: macOS Keychain, Windows Credential Manager, or the Secret Service on Linux |
+| Temporary keys of an active session | Memory, and by default the AWS credentials file until the session stops. [Not on disk](/docs/reference/keys#credential_process) if you choose so |
+| The login on the page of your company (SAML) | A browser profile that only Paguri uses. Paguri never reads the password or the cookies |
+| Names of sessions, account numbers, roles, regions, addresses, settings | Files without secrets, in the folder below |
+
+The folder is `~/Library/Application Support/Paguri` on macOS, `%LOCALAPPDATA%\Paguri` on Windows and
+`~/.config/paguri` on Linux. Paguri writes no log.
+
+## Who Paguri talks to
+
+AWS, the page where you log in, and GitHub. There is no telemetry, no account and no server of ours.
+
+GitHub is asked once a day for the list of releases, with nothing about you. You can turn this off in
+**Options → General**.
+
+## What your company can see
+
+Paguri does not hide. In CloudTrail, `userAgent` contains `app/Paguri`. On the page of AWS where you allow
+access, it is called Paguri. Whoever runs your cloud can find it, and that is on purpose.
+
+## Who can get your keys
+
+- **Programs that run as you** can. They can read the credentials file, or ask Paguri as the AWS CLI does.
+  Paguri does not protect you from them.
+- **Other users of your computer** cannot.
+
+## Known limits
+
+- On Windows the setup file is not signed. On macOS the app is signed with a certificate of the project and
+  not notarized. [Check a download](/docs/install#check-who-made-it) if you want to be sure.
+- On Linux, when you open the web console, its address is visible for a moment to other users of the same
+  computer. On a computer that you share, use **Copy → Web Console Url** instead.
+- In a Windows domain, the Credential Manager can carry entries to your other computers, if your company has
+  set that up.
+
+## Report a problem
+
+Privately, with **Report a vulnerability** on the
+[Security tab](https://github.com/shoaldev/paguri/security). Leave out keys, tokens and account numbers.

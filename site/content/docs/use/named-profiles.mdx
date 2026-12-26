@@ -1,0 +1,48 @@
+---
+title: Named profiles
+description: The name your tools use, and how to change the role behind it.
+---
+
+A named profile is the name by which a tool finds keys: `--profile shop-prod`, or
+`AWS_PROFILE=shop-prod`. Every session has one. The profile `default` is used when a tool is not told a
+name.
+
+## Give a session a name
+
+Right-click the session and choose **Change → Named Profile**, or use the icon at the bottom. Take a name
+from the list, or **Add a new named profile**. If the session is active, it restarts under the new name.
+
+A name can have letters, digits and `. _ - / @ + :`.
+
+If your team shares scripts or files made with sops, use the names they agreed on. They are written into
+those files.
+
+## One name, several roles
+
+Several sessions can have the same profile. Only one of them is active at a time: when you start another,
+the first stops and a message says so.
+
+This is how you change the role without changing a script:
+
+| Session | Role | Named profile |
+| --- | --- | --- |
+| Shop Production | ReadOnlyAccess | `shop-prod` |
+| Shop Production | AdministratorAccess | `shop-prod` |
+
+Work with the first. When you need more, start the second, and `--profile shop-prod` is an administrator.
+Start the first again when you are done.
+
+Sessions with different profiles can be active together.
+
+## Rename and delete
+
+**Options → Profiles** lists every name with the number of its sessions.
+
+- **Rename** takes all its sessions along.
+- **Delete** moves its sessions to `default`. Paguri names them first.
+- `default` always stays.
+
+## The region
+
+Each session has a region too, and tools use it unless you tell them another. **Change → Region** changes
+it. New sessions get the default region from **Options → General**.

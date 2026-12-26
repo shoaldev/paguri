@@ -1,0 +1,72 @@
+---
+title: Coming from Leapp
+description: What is the same, and the few things that differ.
+---
+
+Paguri works like Leapp on purpose. If your team has a guide that was written for Leapp, you can follow it:
+the access methods, the fields and their order are the same. Paguri is a program of its own, not a
+version of Leapp, and has no connection to it.
+
+## What is the same
+
+| In Leapp | In Paguri |
+| --- | --- |
+| Sessions, integrations, named profiles, segments | The same words for the same things |
+| AWS Single Sign-On, IAM Role Federated, IAM Role Chained, IAM User | The same four |
+| Keys in `~/.aws/credentials` while a session is active | The same, and the default |
+| `credential-process-method` | The same choice, in **Options → General** |
+| New sessions use the profile `default` | The same |
+| The IdP Url and Profiles tabs in the options | The same |
+
+## What differs
+
+- **The login of a federated session** opens a small window of Chrome, Edge, Brave or Chromium. Leapp has
+  a browser of its own inside. With only Firefox or Safari on your computer, this login does not work.
+- **A chained session** can start from any session except another chained one.
+- **Only AWS.** Azure, SSM sessions, plugins and team workspaces are not there. The whole list is under
+  [Not supported yet](/docs/reference/not-supported).
+
+## Move over
+
+Paguri does not read the sessions of Leapp. You add them once more, which for Single Sign-On is one form.
+
+<Steps>
+
+<Step>
+
+### Stop your sessions in Leapp and quit it
+
+Otherwise both programs write the same entries of the AWS files.
+
+</Step>
+
+<Step>
+
+### Add your integrations and sessions
+
+Copy the values from Leapp field by field. Access keys of an IAM User cannot be copied from there; make a
+new pair in AWS if you do not have them.
+
+</Step>
+
+<Step>
+
+### Give sessions the profile names they had
+
+Your scripts, and files that sops encrypted, refer to these names. See
+[Named profiles](/docs/use/named-profiles).
+
+</Step>
+
+<Step>
+
+### Start one
+
+If an entry with this name is still in your AWS files, Paguri asks **Replace shop-prod?** Choose
+**Replace**. The old file is kept beside it, with `.before-paguri` at the end.
+
+</Step>
+
+</Steps>
+
+Keep Leapp installed until you have used Paguri for a few days. Paguri is an alpha.
