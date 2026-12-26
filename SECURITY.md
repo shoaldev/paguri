@@ -34,8 +34,8 @@ Nobody but AWS, the page where you log in, and GitHub. There is no telemetry.
 | `signin.aws.amazon.com/federation` | `getSigninToken` with the issuer `Paguri`, when you open the web console |
 | `api.github.com` | The list of releases, once a day, with nothing about you. Options › General › Updates turns it off |
 
-Every request names `Paguri` in its user agent; in CloudTrail look for `app/Paguri` in `userAgent`. The name of
-an assumed role session is the name of your user on the computer, unless you set another one.
+Every request names `Paguri` in its user agent; in CloudTrail look for `app/Paguri` in `userAgent`. The role
+session of an IAM Role Chained is named `paguri-` and your user on the computer, unless you set another name.
 
 ## Who can get the keys
 
