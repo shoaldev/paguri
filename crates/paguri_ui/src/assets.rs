@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use gpui_kit::assets::{Assets as KitAssets, IconNamed};
 use gpui_kit::component::IconName;
 use gpui_kit::{
-    AssetSource, Img, IntoElement, ParentElement as _, Result, SharedString, Styled as _, Svg, div,
-    img, px, svg,
+    AssetSource, Div, Img, ParentElement as _, Result, SharedString, Styled as _, Svg, div, img,
+    px, svg,
 };
 
 use crate::theme::{self, color};
@@ -105,11 +105,12 @@ pub fn icon(icon: Icon, size: f32, token: u32) -> Svg {
 }
 
 /// Its name in plain text: a logo needs the permission of Amazon (011, research R8).
-pub fn aws(size: f32) -> impl IntoElement {
+pub fn aws(size: f32) -> Div {
     div()
-        .w(px(size))
+        .size(px(size))
         .flex_shrink_0()
         .flex()
+        .items_center()
         .justify_center()
         .text_size(px(10.))
         .font_weight(gpui_kit::FontWeight::SEMIBOLD)

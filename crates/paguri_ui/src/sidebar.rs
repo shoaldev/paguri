@@ -195,10 +195,8 @@ impl MainWindow {
         };
         let name = SharedString::from(format!("{}, {state}", integration.alias));
         let dot = div()
-            .absolute()
-            .right(px(-3.))
-            .bottom(px(1.))
             .size(px(10.))
+            .flex_shrink_0()
             .rounded_full()
             .border_1()
             .border_color(color(theme::PANEL));
@@ -246,19 +244,15 @@ impl MainWindow {
         .when(self.menu.is_none(), |line| {
             line.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         })
+        .child(aws(22.).ml(px(-3.)))
         .child(
             div()
-                .relative()
-                .ml(px(-3.))
-                .flex_shrink_0()
-                .child(aws(22.))
-                .child(dot),
-        )
-        .child(
-            div()
+                .flex_1()
+                .min_w_0()
                 .truncate()
                 .child(SharedString::from(&integration.alias)),
         )
+        .child(dot)
         .test_support()
     }
 
