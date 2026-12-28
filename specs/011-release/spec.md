@@ -6,6 +6,8 @@
 
 **Status**: Implemented, but for what `tasks.md` leaves open
 
+**Replaced in part**: "Update by itself? no" and "Installing updates" (Out of Scope), for macOS and Linux, by [`014-auto-update`](../014-auto-update/spec.md).
+
 **Input**: User description: Review the security of the app, package it for macOS, Windows and Linux, and give companies what they need to approve it.
 
 ## Clarifications
