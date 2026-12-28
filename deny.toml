@@ -6,6 +6,10 @@ all-features = true
 [advisories]
 # Unmaintained ones count only where we chose them ourselves.
 unmaintained = "workspace"
+ignore = [
+    # Fixed only in zbus 6. Remove this when GPUI, ksni and the keychain libraries use it.
+    { id = "RUSTSEC-2026-0724", reason = "Linux: a program on D-Bus can cut Paguri off from it; no secret gets out. They all need zbus 5" },
+]
 
 [licenses]
 # MPL-2.0 asks for the source of its own files only, and those are unchanged.

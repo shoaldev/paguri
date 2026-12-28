@@ -53,6 +53,9 @@ session of an IAM Role Chained is named `paguri-` and your user on the computer,
   certificate of our own, that of Coris, and is not notarized. Check a download as below.
 - **Linux**: when you open the web console, its address is for a moment visible to other users of the same
   computer, in the list of processes. It lets somebody in for 15 minutes. On a computer that you share, use Copy instead.
+- **Linux**: another program that may send messages to Paguri over D-Bus can cut it off from there
+  ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)). The tray, the keychain or notifications can
+  then stop working until you start Paguri again. The libraries that Paguri uses do not have the fix yet.
 - **Windows in a domain**: entries of the Credential Manager can follow you to other computers, if your company
   has set that up.
 - A copied console address stays in the clipboard, and in its history if you have one.
