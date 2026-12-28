@@ -58,8 +58,8 @@ milestone that first uses it.
 | Async | `tokio` 1 | Only in `paguri_aws` and `paguri_service`; `paguri_ui` uses one of its channels. With `signal`: on macOS and Linux `SIGTERM`, `SIGINT` and `SIGHUP` stop every session, as Quit does |
 | Local socket | `interprocess` 2.4 | Only in `paguri_service`. Between two copies of Paguri, and for `paguri session generate`: Unix socket; named pipe on Windows |
 | Files | `tempfile` 3 | Atomic replace, readable only by the user from the start. The lock is the standard library's |
-| Own entries | `sha2` 0.10 | Hashes of the lines written to the AWS files |
-| New versions | `semver` 1 | Only in `paguri_service`. The list comes from GitHub with the parts of the SDK below "Web console" ([011, research R6](../specs/011-release/research.md)) |
+| Own entries | `sha2` 0.10 | Hashes of the lines written to the AWS files, and of a downloaded Paguri |
+| New versions | `semver` 1, `minisign-verify` 0.3 | Only in `paguri_service::updates`, which also uses `sha2`. List and files come from GitHub with the parts of the SDK below "Web console" ([011, research R6](../specs/011-release/research.md)). The key is `assets/release/paguri.pub`. A copy of the program, `paguri update-helper`, replaces the app after it has ended, on macOS and Linux ([014](../specs/014-auto-update/research.md)) |
 | Program for Windows | `winresource` 0.1 | Icon and version, only in the build script of `paguri` |
 | Secrets in memory | `secrecy` 0.10 | Not printed by `Debug` |
 | SAML login | an installed Chrome, Edge, Brave or Chromium with a profile of its own for each login address | A small client of our own in `paguri_service::browser`. The login is an ordinary window; the response is taken over a pipe from the same profile without a window ([012, research R1](../specs/012-iam-role-federated/research.md)). The window reaches the sign-in of AWS through a port of Paguri that only counts bytes, to notice the login (R13). On Windows `interprocess` makes the pipes |
@@ -81,6 +81,7 @@ comments, order and line endings of what the user wrote.
 | Keys of an active session | Memory, and the AWS credentials file with `credential-file-method`. With `credential-process-method` only memory: the AWS config file names the command that asks for them |
 | Sessions, integrations (without whether the person is signed in: the keychain knows; with the profile, region and pin of each session that a logout removed), login addresses and whether a login worked last, profiles, segments, options, and which entries of the AWS files are ours | `workspace.json` in the user's configuration folder, on Windows the one that stays on the computer (`%LOCALAPPDATA%`); no secrets |
 | Size and place of the window, whether the sidebar and the segments in it are shown, which columns are hidden, and whether the person knows that there is no tray | `window.json` in the same folder, written by the window |
+| A newer Paguri until it is in place, and what the helper has to do | `update/` beside `workspace.json`; the unpacked app for a moment beside the old one |
 
 - `workspace.json` has a version number. A file newer than the app is not opened or overwritten.
 - Windows Credential Manager limits an entry to 2,560 bytes, so the keychain layer splits long values.
@@ -118,8 +119,9 @@ log in that way (decided 2026-12-24), but 003, 005 and 006 were built by then; i
 | [`009-credential-process`](../specs/009-credential-process/spec.md) | The second way to hand out keys | M | 006 |
 | [`011-release`](../specs/011-release/spec.md) | Security review, installers | L | all |
 | [`013-website`](../specs/013-website/spec.md) | Home page and docs on GitHub Pages | S | 011 |
+| [`014-auto-update`](../specs/014-auto-update/spec.md) | New versions install themselves on macOS and Linux | M | 011 |
 
-Built so far: 001 to 012. The first alpha, `v0.1.0-alpha.1`, came out on 2026-12-25.
+Built so far: 001 to 014. The first alpha, `v0.1.0-alpha.1`, came out on 2026-12-25.
 
 ## Test account
 

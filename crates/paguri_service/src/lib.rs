@@ -39,7 +39,7 @@ pub use console::{ConsoleAddress, Purpose};
 pub use erase::erase;
 pub use paguri_aws::{Code, Error as AwsError};
 pub use sessions::Runner;
-pub use updates::{Updates, release_page};
+pub use updates::{Check, HELPER, Install, Newer, Stage, Updates, Versions, help, release_page};
 
 use crate::iam::Iam;
 use crate::saml::Saml;
@@ -165,8 +165,16 @@ pub enum Command {
     DeleteProfile(ProfileName),
     /// For sessions that are added later.
     SetDefaultRegion(String),
-    /// Whether to ask GitHub once a day. Turned on, it asks at once.
+    /// Whether to ask GitHub once a day, and to install what is newer. Turned on, it asks at once.
     LookForVersions(bool),
+    /// Asks GitHub now.
+    CheckForVersions,
+    /// The newer version, while it is `Stage::Offered`.
+    DownloadUpdate,
+    /// Answers with `Event::Restart` or `Event::UpdateFailed`.
+    RestartToUpdate,
+    /// Nothing more about this version.
+    SkipVersion,
     /// Every session that runs or starts stops first.
     SetMethod(Method),
     /// Gets an address of the web console; the session stays as it is. Answers with
@@ -200,6 +208,8 @@ pub enum Command {
     Show,
     /// Sends `Event::Changed` at once, then every event.
     Listen(mpsc::UnboundedSender<Event>),
+    /// The person ends the app: as `ShutDown`, and then a version that is ready is put in place.
+    Quit,
     ShutDown,
 }
 
@@ -272,6 +282,15 @@ pub enum Event {
     },
     /// Once for each version.
     NewVersion(Version),
+    /// The same for one that a restart puts in place.
+    UpdateReady(Version),
+    /// `why`: one sentence.
+    UpdateFailed {
+        version: Version,
+        why: String,
+    },
+    /// The app has to end now; then the new version starts.
+    Restart,
     /// After a sync: AWS has none for this person.
     NoRoles(IntegrationId),
     Failed {
@@ -365,8 +384,7 @@ pub struct Snapshot {
     pub console_hours: u8,
     pub segments: Vec<Segment>,
     pub looks_for_versions: bool,
-    /// A newer Paguri, once GitHub told.
-    pub newer: Option<Box<Version>>,
+    pub versions: Box<Versions>,
     /// Those whose web console is on its way.
     pub opening: Vec<SessionId>,
 }

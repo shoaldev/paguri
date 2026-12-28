@@ -88,12 +88,18 @@ pub struct Workspace {
     console_hours: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     segments: Vec<Segment>,
-    /// Whether to ask once a day for a newer Paguri.
+    /// Whether to ask once a day for a newer Paguri, and to install it (014).
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     look_for_versions: bool,
     /// The newest one that the person was told of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     told_version: Option<String>,
+    /// The person does not want this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skipped_version: Option<String>,
+    /// It could not be trusted, or did not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_version: Option<String>,
     profiles: Vec<ProfileName>,
     integrations: Vec<Integration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -113,6 +119,8 @@ impl Default for Workspace {
             segments: Vec::new(),
             look_for_versions: true,
             told_version: None,
+            skipped_version: None,
+            failed_version: None,
             profiles: vec![ProfileName::default()],
             integrations: Vec::new(),
             addresses: Vec::new(),
@@ -170,6 +178,22 @@ impl Workspace {
 
     pub fn set_told_version(&mut self, version: String) {
         self.told_version = Some(version);
+    }
+
+    pub fn skipped_version(&self) -> Option<&str> {
+        self.skipped_version.as_deref()
+    }
+
+    pub fn set_skipped_version(&mut self, version: String) {
+        self.skipped_version = Some(version);
+    }
+
+    pub fn failed_version(&self) -> Option<&str> {
+        self.failed_version.as_deref()
+    }
+
+    pub fn set_failed_version(&mut self, version: String) {
+        self.failed_version = Some(version);
     }
 
     pub fn segments(&self) -> &[Segment] {
@@ -1442,6 +1466,8 @@ mod tests {
         let change = |w: &mut Workspace| {
             w.set_look_for_versions(false);
             w.set_told_version("0.2.0".into());
+            w.set_skipped_version("0.3.0".into());
+            w.set_failed_version("0.4.0".into());
             Ok(())
         };
         store.change(change).unwrap();
@@ -1449,6 +1475,8 @@ mod tests {
         let store = Store::open(folder.path()).unwrap();
         assert!(!store.workspace().looks_for_versions());
         assert_eq!(store.workspace().told_version(), Some("0.2.0"));
+        assert_eq!(store.workspace().skipped_version(), Some("0.3.0"));
+        assert_eq!(store.workspace().failed_version(), Some("0.4.0"));
     }
 
     #[test]

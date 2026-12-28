@@ -19,6 +19,7 @@ use aws_sdk_sso::error::{ProvideErrorMetadata, SdkError};
 use aws_smithy_runtime_api::client::http::SharedHttpConnector;
 
 pub use iam::MfaCode;
+pub use releases::Release;
 pub use saml::LoginResponse;
 pub use sign_in::{Code, SignIn};
 

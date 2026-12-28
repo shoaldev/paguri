@@ -15,7 +15,7 @@ use paguri_core::layout::Layout;
 use paguri_core::session::{Assumer, Session, SessionId, SessionKind, State};
 use paguri_service::{About, Code, Command, Commands, Error, Event, Link, Purpose, Snapshot};
 
-use crate::messages::{self, Level, Message, NETWORK, NO_TRAY};
+use crate::messages::{self, Level, Message, NETWORK, NEW_VERSION, NO_TRAY};
 use crate::tray::Click;
 use crate::window::{self, CloseWindow, MainWindow, Quit};
 use crate::{integration_form, notifications};
@@ -265,6 +265,7 @@ impl Background {
         match &event {
             Event::Changed(_) => return self.changed(event, cx),
             Event::Show => return self.open(cx),
+            Event::Restart => return cx.dispatch_action(&Quit),
             Event::CodeAccepted(id) => return self.settled(id.number(), cx),
             Event::NetworkBack => {
                 self.no_network = None;
@@ -469,9 +470,13 @@ impl Background {
     }
 }
 
-/// The numbers of the integrations and addresses that got a login.
+/// The numbers of the integrations and addresses that got a login, and that of a new version which
+/// the person skipped.
 fn settled(old: &Snapshot, now: &Snapshot) -> Vec<u64> {
     let mut settled = Vec::new();
+    if old.versions.newer.is_some() && now.versions.newer.is_none() {
+        settled.push(NEW_VERSION);
+    }
     let logging_in = |s: &Snapshot| s.login.as_ref().and_then(|l| l.integration);
     if let Some(id) = logging_in(old).filter(|id| logging_in(now) != Some(*id)) {
         // After one that failed or was cancelled the integration has nothing more to do.

@@ -1,0 +1,2 @@
+# Signed: another line ending would break the signature.
+crates/paguri_service/tests/fixtures/updates/* -text

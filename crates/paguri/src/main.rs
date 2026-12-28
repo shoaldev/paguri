@@ -20,7 +20,7 @@ use paguri_service::instance::{self, Claim};
 use paguri_service::keychain::SystemKeychain;
 use paguri_service::saml::Saml;
 use paguri_service::sso::Sso;
-use paguri_service::{Config, Service, Updates, erase};
+use paguri_service::{Config, HELPER, Service, Updates, erase, help};
 use secrecy::ExposeSecret as _;
 
 /// A development build must not meet the data of an installed one.
@@ -43,6 +43,13 @@ fn main() -> ExitCode {
         Some(a) if a == "session" => return session(arguments, &folder),
         Some(a) if a == "erase" => return finish(erased(arguments, &home, &folder)),
         Some(a) if a == "--version" => return finish(Ok(format!("paguri {VERSION}"))),
+        // This is the copy that puts a new version in place (014, contracts/update.md).
+        Some(a) if a == HELPER => {
+            if let Some(pending) = arguments.next() {
+                help(Path::new(&pending));
+            }
+            return ExitCode::SUCCESS;
+        }
         // What a system adds when it opens an app.
         _ => {}
     }
@@ -130,21 +137,23 @@ fn config(home: &Path, folder: &Path) -> Config {
         Client::new,
         &user.unwrap_or_default(),
     );
+    // Now: on Linux it has another name once an update replaced it.
+    let program = env::current_exe().unwrap_or_default();
+    // Of a development build there are no releases. Any region will do.
+    let updates = if DEVELOPMENT {
+        None
+    } else {
+        Updates::new(VERSION, Client::new("us-east-1"), &program)
+    };
     Config {
         folder: folder.into(),
         paths: paths(home),
-        // Now: on Linux it has another name once an update replaced it.
-        program: env::current_exe().unwrap_or_default(),
+        program,
         source: iam.source(saml.source(sso.source())),
         sso,
         saml,
         iam,
-        // Of a development build there are no releases. Any region will do.
-        updates: if DEVELOPMENT {
-            None
-        } else {
-            Updates::new(VERSION, Client::new("us-east-1"))
-        },
+        updates,
         now: Arc::new(SystemTime::now),
     }
 }

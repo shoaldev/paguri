@@ -34,6 +34,9 @@ Paguri is an alpha; read [their limits](SECURITY.md#known-limits-of-the-alpha) f
 - **Windows** 10 or later: `paguri-<version>-windows-x86_64-setup.exe` from the
   [releases](https://github.com/shoaldev/paguri/releases). SmartScreen warns; choose More info, then Run anyway.
 
+On macOS and Linux Paguri then updates itself, and says so (014); Options › General › Updates turns that off. On
+Windows it tells you of a new version. `v0.1.0-alpha.2` and older cannot do it yet: install the next version by hand.
+
 The [docs](https://shoaldev.github.io/paguri/docs) say how to use it. [SECURITY.md](SECURITY.md) says what Paguri stores, what it sends, how to check a download and how to remove everything.
 
 ## First version

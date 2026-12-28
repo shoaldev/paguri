@@ -3,18 +3,20 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::SystemTime;
 
-use paguri_aws::{Code, LoginResponse, SignIn};
+use paguri_aws::{Code, LoginResponse, Release, SignIn};
 use paguri_core::address::AddressId;
 use paguri_core::integration::{AccountRole, Integration, IntegrationId};
 use paguri_core::keys::pause_after;
 use paguri_core::session::{Session, SessionId};
 use paguri_core::workspace::Workspace;
 use secrecy::SecretString;
+use semver::Version;
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::browser::Closed;
 use crate::sessions::{Answer as RunnerAnswer, Place, Runner};
 use crate::sso::{BEFORE_THE_END, Login};
+use crate::updates::{Failure, Ready};
 use crate::{About, Error, Event, Kind, Link, LoginWindow, Passed, Step, Waiting};
 
 #[derive(Default)]
@@ -114,7 +116,8 @@ pub(crate) enum Answer {
     KeysForgotten(SessionId, Result<(), Error>),
     Tested(u64, SessionId, Result<Passed, Error>),
     Console(SessionId, u64, Result<SecretString, Error>),
-    Releases(Option<Vec<String>>),
+    Releases(Option<Vec<Release>>),
+    Update(Version, Result<Ready, Failure>),
 }
 
 impl Integrations {
@@ -432,7 +435,8 @@ impl Runner {
             Answer::KeysKept(id, old, result) => self.keys_kept(id, old, result),
             Answer::KeysForgotten(id, result) => self.keys_forgotten(id, result),
             Answer::Tested(request, id, result) => self.tested(request, id, result),
-            Answer::Releases(tags) => self.releases_came(tags),
+            Answer::Releases(releases) => self.releases_came(releases),
+            Answer::Update(version, result) => self.update_came(&version, result),
             Answer::Console(id, request, result) => self.console_came(id, request, result),
         }
     }

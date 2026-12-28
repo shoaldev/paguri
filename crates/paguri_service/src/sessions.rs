@@ -207,7 +207,7 @@ impl Runner {
     ) -> Self {
         let (answer, answers) = mpsc::unbounded_channel();
         let last_look = (config.now)();
-        Self {
+        let mut runner = Self {
             config,
             store,
             commands,
@@ -228,7 +228,9 @@ impl Runner {
             woke_at: None,
             last_request: 0,
             published: None,
-        }
+        };
+        runner.read_last_update();
+        runner
     }
 
     /// Until `Command::ShutDown`, or until nobody can send a command any more.
@@ -236,10 +238,15 @@ impl Runner {
         let mut clock = tokio::time::interval(LOOK_AT_THE_CLOCK);
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.read_logins();
+        let mut quits = false;
         loop {
             tokio::select! {
                 command = self.commands.recv() => match command {
                     None | Some(Command::ShutDown) => break,
+                    Some(Command::Quit) => {
+                        quits = true;
+                        break;
+                    }
                     Some(command) => self.command(command),
                 },
                 Some(answer) = self.answers.recv() => self.answered(answer),
@@ -260,6 +267,9 @@ impl Runner {
             self.stop(session);
         }
         self.publish();
+        if quits {
+            self.update_at_quit();
+        }
     }
 
     fn command(&mut self, command: Command) {
@@ -352,6 +362,10 @@ impl Runner {
                 });
             }
             Command::LookForVersions(look) => self.set_look_for_versions(look),
+            Command::CheckForVersions => self.check_for_versions(),
+            Command::DownloadUpdate => self.download_update(),
+            Command::RestartToUpdate => self.restart_to_update(),
+            Command::SkipVersion => self.skip_version(),
             Command::HandOut { session, answer } => self.hand_out(session, answer),
             Command::Start { session, agreement } => self.start(session, agreement),
             Command::Stop(session) => self.stop(session),
@@ -365,12 +379,15 @@ impl Runner {
             Command::Listen(listener) => {
                 let _ = listener.send(Event::Changed(self.snapshot()));
                 self.listeners.push(listener);
+                if let Some(event) = self.look.said.take() {
+                    self.send(event);
+                }
                 for error in std::mem::take(&mut self.left) {
                     self.fail(About::Nothing, error);
                 }
             }
             Command::Show => self.send(Event::Show),
-            Command::ShutDown => {}
+            Command::Quit | Command::ShutDown => {}
         }
     }
 
@@ -1041,6 +1058,10 @@ impl Runner {
         self.send(Event::Failed { about, error });
     }
 
+    pub(crate) fn is_heard(&self) -> bool {
+        !self.listeners.is_empty()
+    }
+
     pub(crate) fn send(&mut self, event: Event) {
         self.listeners.retain(|l| l.send(event.clone()).is_ok());
     }
@@ -1075,7 +1096,7 @@ impl Runner {
             console_hours: workspace.console_hours(),
             segments: workspace.segments().to_vec(),
             looks_for_versions: workspace.looks_for_versions(),
-            newer: self.look.newer.clone().map(Box::new),
+            versions: Box::new(self.versions()),
             opening: {
                 let mut opening: Vec<_> = self.consoles.keys().copied().collect();
                 opening.sort_unstable();

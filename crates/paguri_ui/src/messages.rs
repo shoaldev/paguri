@@ -36,6 +36,7 @@ pub struct Message {
 const LOG_IN: &str = "Log in";
 pub const ENTER_CODE: &str = "Enter code";
 const OPEN_PAGE: &str = "Open page";
+pub const RESTART: &str = "Restart to update";
 
 /// The assumer of a chained session.
 pub struct StartsFrom {
@@ -199,6 +200,11 @@ pub fn about(event: &Event, snapshot: &Snapshot) -> Option<(Message, u64)> {
             (message, id.number())
         }
         Event::NewVersion(version) => (new_version(version), NEW_VERSION),
+        Event::UpdateReady(version) => {
+            let automatic = snapshot.looks_for_versions;
+            (update_ready(version, automatic), NEW_VERSION)
+        }
+        Event::UpdateFailed { version, why } => (update_failed(version, why), NEW_VERSION),
         Event::NoRoles(id) => (no_roles(alias(*id)), id.number()),
         Event::StoppedByAnother {
             stopped,
@@ -211,6 +217,7 @@ pub fn about(event: &Event, snapshot: &Snapshot) -> Option<(Message, u64)> {
         Event::Changed(_)
         | Event::Console { .. }
         | Event::Show
+        | Event::Restart
         | Event::NetworkBack
         | Event::AskToReplace { .. }
         | Event::CodeAccepted(_)
@@ -260,12 +267,31 @@ pub const NO_TRAY: u64 = u64::MAX - 1;
 /// The same for a new version of Paguri.
 pub const NEW_VERSION: u64 = u64::MAX - 2;
 
+/// Of the button of a message that restarts Paguri.
+const UPDATE: u64 = u64::MAX - 3;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn new_version(version: &impl std::fmt::Display) -> Message {
     let text = format!("You have {VERSION}. The page says what is new and how to get it.");
     let title = format!("Paguri {version} is out");
     Message::new(Level::Information, title, text).offering(OPEN_PAGE, NEW_VERSION)
+}
+
+/// `automatic`: Quit puts it in place too.
+fn update_ready(version: &impl std::fmt::Display, automatic: bool) -> Message {
+    let text = if automatic {
+        "It is installed when you quit Paguri, or now."
+    } else {
+        "A restart installs it."
+    };
+    let title = format!("Paguri {version} is ready");
+    Message::new(Level::Information, title, text).offering(RESTART, UPDATE)
+}
+
+fn update_failed(version: &impl std::fmt::Display, why: &str) -> Message {
+    let title = format!("Paguri {version} was not installed");
+    Message::new(Level::Warning, title, why).offering(OPEN_PAGE, NEW_VERSION)
 }
 
 /// Said once ever.
@@ -576,6 +602,7 @@ pub fn show(
                 let press = on_click(move |window, cx| {
                     let _ = view.update(cx, |v, cx| match number {
                         NEW_VERSION => v.open_release_page(cx),
+                        UPDATE => v.restart_to_update(window, cx),
                         _ => v.log_in(number),
                     });
                     note.update(cx, |note, cx| note.dismiss(window, cx));

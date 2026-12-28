@@ -138,6 +138,7 @@ pub(crate) enum Agree {
     Delete,
     LogOut,
     Replace,
+    Restart,
 }
 
 pub(crate) struct ShownMenu {
@@ -446,10 +447,24 @@ impl MainWindow {
     }
 
     pub(crate) fn open_release_page(&self, cx: &mut Context<Self>) {
-        let newer = self.snapshot.as_ref().and_then(|s| s.newer.as_ref());
-        if let Some(version) = newer {
-            cx.open_url(&release_page(version));
+        let newer = self.snapshot.as_ref();
+        if let Some(newer) = newer.and_then(|s| s.versions.newer.as_ref()) {
+            cx.open_url(&release_page(&newer.version));
         }
+    }
+
+    /// Asks first when sessions stop with it.
+    pub(crate) fn restart_to_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sessions = self.snapshot.iter().flat_map(|s| &s.sessions);
+        let run = sessions.filter(|(_, state)| *state != State::Inactive);
+        let names: Vec<_> = run.map(|(s, _)| list::full_name(s).into()).collect();
+        let command = Command::RestartToUpdate;
+        if names.is_empty() {
+            return self.send(command);
+        }
+        let text = question("These sessions stop:".into(), names);
+        let title = "Restart Paguri?".into();
+        self.ask(title, Agree::Restart, text, command, window, cx);
     }
 
     pub(crate) fn send(&self, command: Command) {
@@ -528,6 +543,7 @@ impl MainWindow {
             Agree::Delete => "Delete",
             Agree::LogOut => "Log out",
             Agree::Replace => "Replace",
+            Agree::Restart => "Restart",
         };
         self.close_menu(window, cx);
         let id = window.open_dialog(cx, move |dialog, _, _| {
@@ -557,7 +573,7 @@ impl MainWindow {
                 })
                 .child(div().text_color(color(theme::MUTED)).child(content()))
                 .footer(match agree {
-                    Agree::Change | Agree::Delete | Agree::LogOut => div()
+                    Agree::Change | Agree::Delete | Agree::LogOut | Agree::Restart => div()
                         .flex()
                         .justify_end()
                         .gap(px(8.))

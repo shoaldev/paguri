@@ -42,7 +42,7 @@ pub fn erase(folder: &Path, paths: &Paths, keychain: &dyn Keychain) -> Result<()
             _ => Ok(()),
         }
     };
-    for name in ["saml", "window.json", "workspace.json"] {
+    for name in ["update", "saml", "window.json", "workspace.json"] {
         gone(name)?;
     }
     Ok(())

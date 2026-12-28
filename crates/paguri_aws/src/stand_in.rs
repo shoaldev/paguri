@@ -29,6 +29,9 @@ pub struct Request {
 
 pub enum Answer {
     Ok(String),
+    File(Vec<u8>),
+    /// Sends on to this address.
+    Elsewhere(&'static str),
     /// The status, the name of the error, and its text.
     Error(u16, &'static str, String),
     NoConnection,
@@ -71,15 +74,19 @@ impl HttpConnector for StandIn {
             signed_by: signed_by.map(str::to_owned),
         });
         HttpConnectorFuture::new(async move {
-            let (status, error, body) = match answer.await {
+            let (status, header, body) = match answer.await {
                 Answer::NoConnection => return Err(ConnectorError::io("no connection".into())),
-                Answer::Ok(body) => (200, None, body),
-                Answer::Error(status, name, body) => (status, Some(name), body),
+                Answer::Ok(body) => (200, None, body.into_bytes()),
+                Answer::File(body) => (200, None, body),
+                Answer::Elsewhere(address) => (302, Some(("location", address)), Vec::new()),
+                Answer::Error(status, name, body) => {
+                    (status, Some(("x-amzn-errortype", name)), body.into_bytes())
+                }
             };
             let status = status.try_into().expect("a status of HTTP");
             let mut response = HttpResponse::new(status, SdkBody::from(body));
-            if let Some(name) = error {
-                response.headers_mut().insert("x-amzn-errortype", name);
+            if let Some((name, value)) = header {
+                response.headers_mut().insert(name, value);
             }
             Ok(response)
         })

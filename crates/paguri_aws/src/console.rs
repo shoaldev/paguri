@@ -84,7 +84,7 @@ impl Client {
 }
 
 /// As the client of the SDK. `default_connector` would not know `HTTPS_PROXY`.
-fn connector() -> SharedHttpConnector {
+pub(crate) fn connector() -> SharedHttpConnector {
     let tls = Provider::Rustls(CryptoMode::AwsLc);
     let connector = Connector::builder()
         .proxy_config(ProxyConfig::from_env())

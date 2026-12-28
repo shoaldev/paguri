@@ -192,6 +192,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Client::stand_in("us-east-1", |_| async {
                 Answer::Ok(r#"[{"tag_name": "v99.0.0"}]"#.into())
             }),
+            &std::env::current_exe()?,
         ),
         now: Arc::new(SystemTime::now),
     });

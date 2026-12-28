@@ -1,0 +1,4 @@
+ae2f444ecc3bf81938d61f6c93e661af71a2ddec7250a63e4a72523cfcf3b5ab  paguri-0.1.0-alpha.1-linux-x86_64.tar.gz
+4e6c51be56f894f5a97fa30cfc8b1013ff73bb0fd3baa97936dc79e6aba33f25  paguri-0.1.0-alpha.1-macos-aarch64.zip
+6ca06ccb28027844b98feb6d03970ad9e7eb79c572d42d8efcbfa2504903d87e  paguri-0.1.0-alpha.1-macos-x86_64.zip
+e63f055c9643c331b8eb01fae1c208c823cc8aa448c02fb6c294f4331189510d  paguri-0.1.0-alpha.1-windows-x86_64-setup.exe

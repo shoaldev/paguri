@@ -26,9 +26,12 @@ jiff = "1.1"
 thiserror = "2"
 # Which of two versions of Paguri is newer, only in `paguri_service`.
 semver = "1"
+# Who made a downloaded Paguri, only inside `paguri_service::updates`.
+minisign-verify = "0.3"
 # Keys in memory: not printed by `Debug`, wiped when dropped.
 secrecy = { version = "0.10", features = ["serde"] }
-# Hashes of the lines written to the AWS files, only inside `paguri_core::aws_files`.
+# Hashes of the lines written to the AWS files, inside `paguri_core::aws_files`, and of a downloaded
+# Paguri, inside `paguri_service::updates`.
 sha2 = "0.10"
 # Atomic replace, only inside `paguri_core::file`.
 tempfile = "3"

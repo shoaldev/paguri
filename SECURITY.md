@@ -32,7 +32,10 @@ Nobody but AWS, the page where you log in, and GitHub. There is no telemetry.
 | AWS Single Sign-On (`oidc.*`, `portal.sso.*`) | `RegisterClient` with the client name `Paguri`, `StartDeviceAuthorization`, `CreateToken`, `ListAccounts`, `ListAccountRoles`, `GetRoleCredentials`, `Logout` |
 | AWS STS (`sts.*`) | `AssumeRole`, `AssumeRoleWithSAML`, `GetSessionToken` |
 | `signin.aws.amazon.com/federation` | `getSigninToken` with the issuer `Paguri`, when you open the web console |
-| `api.github.com` | The list of releases, once a day, with nothing about you. Options › General › Updates turns it off |
+| `api.github.com` | The list of releases, once a day, with nothing about you |
+| `github.com`, and where it keeps its files (`*.githubusercontent.com`) | macOS and Linux: a newer version, its checksums and their signature |
+
+Options › General › Updates turns off what goes to GitHub.
 
 Every request names `Paguri` in its user agent; in CloudTrail look for `app/Paguri` in `userAgent`. The role
 session of an IAM Role Chained is named `paguri-` and your user on the computer, unless you set another name.
@@ -66,6 +69,20 @@ shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
 Every release is built by [a workflow](.github/workflows/release.yml) from a tag of this repository.
 Dependencies are checked for known holes by CI.
+
+## Updates
+
+On macOS and Linux Paguri installs new versions by itself, if it may write to the folder of its app. On Windows it only
+tells. **To decide yourself**, turn off "Install updates automatically" in Options › General › Updates: then it
+asks nobody until you press Check now, and installs only when you choose Restart to update.
+
+Before anything of a download runs, Paguri checks the signature of the checksums with the key that is built into it,
+that they were signed for this version, and the checksum of the file. A version that is not signed is thrown away and not
+tried again. The new version is put in place when you quit or restart Paguri, after every session has stopped. If it
+does not start after a restart, the one before it comes back.
+
+Whoever has the signing key could hand a program to every Paguri. It is a secret of the release workflow and is used
+for nothing else, not for Coris either.
 
 ## Remove Paguri
 

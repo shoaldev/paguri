@@ -28,7 +28,7 @@ use paguri_core::layout::Layout;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::{Access, Assumer, Draft, Session, SessionId, SessionKind, State};
 use paguri_core::workspace::{Method, Store};
-use paguri_service::{Command, Commands, Config, Error, Updates, prepare};
+use paguri_service::{Command, Commands, Config, Error, Install, Updates, prepare};
 use tokio::sync::{mpsc, oneshot};
 
 use common::{Aws, Company, HOUR, PAGE as COMPANY_PAGE, Person, Sts, role};
@@ -126,6 +126,17 @@ impl<'a> Harness<'a> {
         credentials: &str,
         life: u64,
     ) -> Self {
+        Self::with_updates(cx, samples, credentials, life, false)
+    }
+
+    /// `installs`: it replaces an app in its folder; else it only tells.
+    fn with_updates(
+        cx: &'a mut TestAppContext,
+        samples: &[Sample],
+        credentials: &str,
+        life: u64,
+        installs: bool,
+    ) -> Self {
         let runtime = runtime();
         let aws = {
             let _inside = runtime.enter();
@@ -159,10 +170,22 @@ impl<'a> Harness<'a> {
             iam,
             updates: Some(Updates {
                 running: "0.1.0".parse().unwrap(),
-                client: Arc::new(Client::stand_in("us-east-1", move |_| {
-                    let answer = Answer::Ok((*told.lock().unwrap()).into());
+                client: Arc::new(Client::stand_in("us-east-1", move |request| {
+                    let answer = match request.url.split_once("/download/v0.2.0/") {
+                        Some((_, name)) => {
+                            Answer::File(fs::read(format!("{UPDATE}{name}")).unwrap())
+                        }
+                        None => Answer::Ok((*told.lock().unwrap()).into()),
+                    };
                     async { answer }
                 })),
+                install: installs.then(|| Install {
+                    app: folder.path().join("paguri.app"),
+                    program: "bin/paguri",
+                    packed: "paguri.app",
+                    package: "linux-x86_64.tar.gz".into(),
+                }),
+                key: include_str!("../../paguri_service/tests/fixtures/updates/test.pub"),
             }),
             now: Arc::new(move || clock.now()),
         };
@@ -1786,6 +1809,13 @@ fn says_once_that_there_is_no_network(cx: &mut TestAppContext) {
 
 // 011: a newer Paguri.
 
+/// A release that is signed with a key for tests.
+const UPDATE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../paguri_service/tests/fixtures/updates/"
+);
+const WHOLE: &str = r#"[{"tag_name": "v0.2.0", "assets": [{"name": "SHA256SUMS.txt"},
+    {"name": "SHA256SUMS.txt.minisig"}, {"name": "paguri-0.2.0-linux-x86_64.tar.gz"}]}]"#;
 const NEWER: &str = r#"[{"tag_name": "v0.2.0"}]"#;
 const RELEASE: &str = "https://github.com/shoaldev/paguri/releases/tag/v0.2.0";
 const DAY: Duration = Duration::from_secs(24 * HOUR);
@@ -1817,6 +1847,59 @@ fn the_check_for_versions_is_an_option(cx: &mut TestAppContext) {
     assert_eq!(app.messages(), 1, "asks at once");
     app.click("What is new");
     assert_eq!(app.cx.opened_url().as_deref(), Some(RELEASE));
+}
+
+// 014: updates.
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_restart_installs_what_is_ready(cx: &mut TestAppContext) {
+    let mut app = Harness::with_updates(cx, &SAMPLES, "", HOUR, true);
+    let quits = Rc::new(Cell::new(0));
+    let count = quits.clone();
+    app.cx.update(|cx| {
+        cx.on_action(move |_: &Quit, _| count.set(count.get() + 1));
+    });
+    *app.releases.lock().unwrap() = WHOLE;
+    app.wait(DAY);
+    // Waits for its keys.
+    app.start("Admin");
+    app.click("Restart to update");
+    assert!(app.dialog(), "a session stops");
+    app.click("Cancel");
+    app.closed();
+    assert_eq!(quits.get(), 0);
+
+    app.click("Options");
+    app.click("Restart to update");
+    app.click("Restart");
+    assert_eq!(quits.get(), 1);
+    assert!(
+        app.folder
+            .path()
+            .join("paguri/update/pending.json")
+            .exists()
+    );
+}
+
+#[gpui_kit::test]
+fn the_person_decides_about_updates(cx: &mut TestAppContext) {
+    let mut app = Harness::with_updates(cx, &SAMPLES, "", HOUR, true);
+    app.click("Options");
+    app.click("Install updates automatically");
+    *app.releases.lock().unwrap() = WHOLE;
+    app.wait(DAY);
+    assert!(!app.has("Download"), "nobody is asked");
+    app.click("Check now");
+    assert_eq!(app.messages(), 0);
+    app.click("Download");
+    app.settle();
+    assert!(app.has("Restart to update"));
+    app.click("Skip this version");
+    app.closed();
+    assert!(!app.has("Restart to update"), "also not in the message");
+    app.click("Check now");
+    assert!(!app.has("Download"));
 }
 
 // 008, story 1: without the window.

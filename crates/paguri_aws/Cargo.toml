@@ -29,6 +29,7 @@ tokio.workspace = true
 
 [dev-dependencies]
 paguri_aws = { path = ".", features = ["stand-in"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

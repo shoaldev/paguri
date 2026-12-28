@@ -56,11 +56,18 @@ shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
 ## Updates
 
-Paguri asks GitHub once a day for a newer version and tells you once. It does not install it: quit
-Paguri in the menu of its tray icon, then run the command or the setup file again. Your sessions and
-logins stay.
+**macOS and Linux:** Paguri asks GitHub once a day for a newer version, downloads it, checks its signature
+and tells you when it is ready. Choose **Restart to update**, or quit Paguri as usual: the next start is the
+new version. Active sessions stop; start them again afterwards. If the new version does not start after a
+restart, the one before it comes back.
 
-**Options → General → Check for a new version once a day** turns this off.
+**Options → General → Install updates automatically** turns this off. **Check now** then still finds a new version,
+and nothing is installed until you choose it. **Skip this version** leaves one out.
+
+**Windows**, and an app in a folder that Paguri may not write to: Paguri only tells you once. Quit it in the menu of its
+tray icon, then run the setup file or the command again. The versions up to 0.1.0-alpha.2 do the same everywhere.
+
+Your sessions and logins stay.
 
 ## Remove Paguri
 

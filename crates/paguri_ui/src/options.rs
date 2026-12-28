@@ -22,13 +22,13 @@ use paguri_core::list::full_name;
 use paguri_core::profile::ProfileName;
 use paguri_core::session::State;
 use paguri_core::workspace::{CONSOLE_HOURS, Method};
-use paguri_service::{Command, Link};
+use paguri_service::{Check, Command, Link, Stage};
 
 use crate::assets::{Icon, icon};
 use crate::fields::{
     self, Named, Regions, below, field, fixed, name_input, name_list, region_list, regions,
 };
-use crate::messages::{VERSION, sessions};
+use crate::messages::{RESTART, VERSION, local_time, sessions};
 use crate::theme::{self, TextSize as _, color};
 use crate::widgets::{OnClick, button, on_click, pressable};
 use crate::window::{Agree, MainWindow};
@@ -619,35 +619,72 @@ impl Options {
     fn updates(&self, cx: &App) -> impl IntoElement + use<> {
         let snapshot = self.view.read(cx).snapshot.as_ref();
         let looks = snapshot.is_some_and(|s| s.looks_for_versions);
-        let newer = snapshot.and_then(|s| s.newer.as_ref());
+        let versions = snapshot.map(|s| &s.versions);
+        let newer = versions.and_then(|v| v.newer.as_ref());
+        let stage = newer.map(|n| &n.stage);
+        let check = versions.and_then(|v| v.check);
+        let label = if versions.is_some_and(|v| v.installs_itself) {
+            "Install updates automatically"
+        } else {
+            "Check for a new version once a day"
+        };
         let view = self.view.clone();
-        let check = Checkbox::new("look-for-versions")
-            .label("Check for a new version once a day")
+        let look = Checkbox::new("look-for-versions")
+            .label(label)
             .checked(looks)
             .on_change(move |look, _, cx| {
                 view.read(cx).send(Command::LookForVersions(*look));
             });
-        let view = self.view.clone();
-        let open = on_click(move |_, cx| view.update(cx, |v, cx| v.open_release_page(cx)));
+        let sends = |id, name, command: Command| {
+            let view = self.view.clone();
+            let press = on_click(move |_, cx| view.read(cx).send(command.clone()));
+            button(id, name, None, false, press).test_support()
+        };
+        let restart = || {
+            let view = self.view.clone();
+            let press = on_click(move |window, cx| {
+                view.update(cx, |v, cx| v.restart_to_update(window, cx));
+            });
+            button("restart-to-update", RESTART, None, true, press).test_support()
+        };
+        let page = || {
+            let view = self.view.clone();
+            let open = on_click(move |_, cx| view.update(cx, |v, cx| v.open_release_page(cx)));
+            button("release-page", "What is new", None, false, open).test_support()
+        };
+        let busy = check == Some(Check::Asking) || stage == Some(&Stage::Downloading);
         div()
             .mb(px(16.))
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(check)
+            .child(look)
             .child(
                 div()
                     .text_px(12.)
                     .text_color(color(theme::MUTED))
                     .child(match newer {
-                        Some(newer) => format!("You have {VERSION}. {newer} is out."),
-                        None => format!("You have {VERSION}. The check asks GitHub and tells it nothing about you."),
+                        Some(newer) => about_newer(&newer.version, &newer.stage, looks),
+                        None => format!("You have {VERSION}. {}", about_check(check)),
                     }),
             )
-            .when(newer.is_some(), |d| {
-                let get = button("release-page", "What is new", None, false, open);
-                d.child(div().flex().child(get.test_support()))
-            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .when(stage == Some(&Stage::Ready), |d| d.child(restart()))
+                    .when(stage == Some(&Stage::Offered), |d| {
+                        d.child(sends("download", "Download", Command::DownloadUpdate))
+                    })
+                    .when(check.is_some() && !busy, |d| {
+                        d.child(sends("check-now", "Check now", Command::CheckForVersions))
+                    })
+                    .when(newer.is_some(), |d| {
+                        let skip = sends("skip-version", "Skip this version", Command::SkipVersion);
+                        d.child(page()).child(skip)
+                    }),
+            )
     }
 
     fn show_profiles(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -851,6 +888,28 @@ fn goes_back(names: &[String], runs: bool) -> AnyElement {
     listed("These sessions go back to default:", names)
         .when(runs, |d| d.child("The active one restarts."))
         .into_any_element()
+}
+
+/// `automatic`: Quit puts it in place too.
+fn about_newer(version: &impl std::fmt::Display, stage: &Stage, automatic: bool) -> String {
+    match stage {
+        Stage::Out | Stage::Offered => format!("You have {VERSION}. {version} is out."),
+        Stage::Downloading => format!("You have {VERSION}. {version} is being downloaded."),
+        Stage::Ready if automatic => {
+            format!("You have {VERSION}. {version} is installed when you quit Paguri.")
+        }
+        Stage::Ready => format!("You have {VERSION}. {version} is ready."),
+        Stage::Failed(why) => format!("You have {VERSION}. {version} was not installed. {why}"),
+    }
+}
+
+fn about_check(check: Option<Check>) -> String {
+    match check {
+        None | Some(Check::Never) => "The check asks GitHub and tells it nothing about you.".into(),
+        Some(Check::Asking) => "Asking GitHub.".into(),
+        Some(Check::Failed) => "GitHub could not be reached.".into(),
+        Some(Check::Done(at)) => format!("GitHub had no newer one at {}.", local_time(at)),
+    }
 }
 
 fn listed(text: &'static str, names: &[String]) -> Div {

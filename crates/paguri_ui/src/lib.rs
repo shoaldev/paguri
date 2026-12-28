@@ -69,13 +69,20 @@ pub fn run(service: Result<Service, Error>, folder: PathBuf) {
         window::bind_keys(cx);
         // Windows and Linux show it as the sender of notifications.
         cx.set_app_identity("dev.shoal.Paguri", "Paguri");
-        cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
             Menu::new("Paguri").items([MenuItem::action("Quit Paguri", Quit)]),
         ]);
 
         let commands = service.as_ref().map(|s| s.commands().clone());
         let commands = commands.map_err(Clone::clone);
+        let to_end = commands.clone();
+        cx.on_action(move |_: &Quit, cx| {
+            // Only here: when the computer shuts down there is no time for an update.
+            if let Ok(commands) = &to_end {
+                commands.send(Command::Quit);
+            }
+            cx.quit();
+        });
         if let Ok(commands) = commands.clone() {
             cx.on_system_wake(move |_| commands.send(Command::Woke))
                 .detach();
