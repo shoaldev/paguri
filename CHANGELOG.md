@@ -5,6 +5,19 @@ All notable changes to Paguri are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.3] - 2026-12-28
+
+### Features
+
+- Install new versions on macos and linux (014) ([`3a2f958`](https://github.com/shoaldev/paguri/commit/3a2f9583cf5bf07f5b7727577d76899dd6320811))
+
+### Specifications
+
+- **spec:** Plan the automatic updates (014) ([`3a9a0dc`](https://github.com/shoaldev/paguri/commit/3a9a0dc9ebdbf4610f9c48432c2a4988bcc110a9))
+
+### Build
+
+- **deps:** Accept the zbus advisory until its fix can be used ([`f444816`](https://github.com/shoaldev/paguri/commit/f44481630cfd00ac0c451218a22b6233d2a777c3))
 ## [0.1.0-alpha.2] - 2026-12-26
 
 ### Bug fixes
